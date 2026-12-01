@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\QuizQuestion;
+use App\Models\User;
 use App\Services\News\Llm\LlmClient;
 use App\Services\Quiz\QuizQuestionGenerator;
 
@@ -208,6 +209,52 @@ it('спира веднага, ако кръгът върне нула черн�
     $this->artisan('padok:generate-quiz-questions', ['--count' => 3])->assertSuccessful();
 
     expect(QuizQuestion::query()->count())->toBe(0);
+});
+
+it('top-up дописва и при пълен басейн, ако най-напредналият играч няма пълен кръг', function () {
+    // Сигналът от 01.12.2026: 40 активни = „пълен басейн", а редовните играчи
+    // бяха отговорили на всичко и генераторът мълчеше от 16.09.
+    config(['quiz.pool_target' => 5, 'quiz.count' => 3, 'quiz.generate_batch' => 10, 'quiz.generate_max_rounds' => 1]);
+    $active = QuizQuestion::factory()->count(6)->create();
+    $retired = QuizQuestion::factory()->inactive()->create();
+
+    $veteran = User::factory()->create();
+    // 5 от 6-те активни + деактивираният: остава му 1 активен, а
+    // деактивираният не бива да го сваля на 0.
+    $veteran->answeredQuizQuestions()->attach(
+        [...$active->take(5)->pluck('id')->all(), $retired->id],
+        ['answered_at' => now()->subDays(3)],
+    );
+
+    $llm = $this->mock(LlmClient::class);
+    $llm->shouldReceive('completeWithTool')->once()
+        ->withArgs(fn (...$args) => $args[2] === 'draft_quiz_questions'
+            // липсват 2 до кръг от 3 → 4 чернови с резерв
+            && str_contains($args[1], 'Напиши 4 нови въпроса'))
+        ->andReturn(draftResponse([candidate()]));
+    $llm->shouldReceive('completeWithTool')->twice()
+        ->withArgs(fn (...$args) => $args[2] === 'answer_quiz_question')
+        ->andReturn(verifierResponse(2));
+
+    $this->artisan('padok:generate-quiz-questions', ['--top-up' => true])->assertSuccessful();
+
+    expect(QuizQuestion::query()->active()->count())->toBe(7);
+});
+
+it('top-up не се води по играч, спрял да играе, нито по баннат', function () {
+    config(['quiz.pool_target' => 5, 'quiz.count' => 3]);
+    $questions = QuizQuestion::factory()->count(6)->create();
+
+    $gone = User::factory()->create();
+    $gone->answeredQuizQuestions()->attach($questions->pluck('id')->all(), ['answered_at' => now()->subDays(60)]);
+
+    $banned = User::factory()->create(['banned_at' => now()]);
+    $banned->answeredQuizQuestions()->attach($questions->pluck('id')->all(), ['answered_at' => now()->subDay()]);
+
+    $llm = $this->mock(LlmClient::class);
+    $llm->shouldNotReceive('completeWithTool');
+
+    $this->artisan('padok:generate-quiz-questions', ['--top-up' => true])->assertSuccessful();
 });
 
 it('top-up иска само липсващото до целта, не цял пакет', function () {

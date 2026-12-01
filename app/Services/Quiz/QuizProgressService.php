@@ -28,18 +28,22 @@ class QuizProgressService
      * да е повторен опит би бил преписване, не знание. Точки идват само от
      * нови въпроси.
      *
-     * @param  array<int, array{id: int, is_correct: bool}>  $review  Прегледът от QuizScoringService.
-     * @return int Брой НОВИ точки от това предаване.
+     * Избраният отговор се пази до изхода му: без него грешен ключ не може да
+     * се преоцени по-късно.
+     *
+     * @param  array<int, array{id: int, chosen_option: int|null, is_correct: bool}>  $review  Прегледът от QuizScoringService.
+     * @return array{points: int, previously_answered: array<int, int>} НОВИТЕ точки от това предаване и id-тата,
+     *                                                                  отговорени още преди него — те не носят нищо.
      */
-    public function record(User $user, array $review): int
+    public function record(User $user, array $review): array
     {
         if ($review === []) {
-            return 0;
+            return ['points' => 0, 'previously_answered' => []];
         }
 
         $score = count(array_filter($review, fn (array $row) => $row['is_correct']));
 
-        return DB::transaction(function () use ($user, $review, $score): int {
+        return DB::transaction(function () use ($user, $review, $score): array {
             QuizAttempt::create([
                 'user_id' => $user->id,
                 'score' => $score,
@@ -51,6 +55,7 @@ class QuizProgressService
             $answeredIds = $user->answeredQuizQuestions()
                 ->whereIn('quiz_questions.id', array_column($review, 'id'))
                 ->pluck('quiz_questions.id')
+                ->map(fn (mixed $id): int => (int) $id)
                 ->all();
 
             $points = 0;
@@ -58,7 +63,7 @@ class QuizProgressService
             foreach ($review as $row) {
                 // Отговорен въпрос е отговорен ЗАВИНАГИ — верен или грешен,
                 // втори опит няма (прегледът разкрива отговорите). Повторно
-                // предаване през API-то просто се игнорира.
+                // предаване (стар таб, гост, влязъл по средата) не носи точка.
                 if (in_array($row['id'], $answeredIds, true)) {
                     continue;
                 }
@@ -66,12 +71,13 @@ class QuizProgressService
                 $user->answeredQuizQuestions()->attach($row['id'], [
                     'answered_at' => $now,
                     'first_correct_at' => $row['is_correct'] ? $now : null,
+                    'chosen_option' => $row['chosen_option'],
                 ]);
 
                 $points += $row['is_correct'] ? 1 : 0;
             }
 
-            return $points;
+            return ['points' => $points, 'previously_answered' => $answeredIds];
         });
     }
 
@@ -103,21 +109,90 @@ class QuizProgressService
 
     /**
      * Детерминистичният седмичен набор: едни и същи въпроси за всички през
-     * дадена ISO седмица (софийско време), нови всеки понеделник. Сортов
-     * ключ md5(id|седмица) — без състояние, без крон.
+     * дадена ISO седмица (софийско време), нови всеки понеделник. Това вижда
+     * гостът и новодошлият; влезлият играч получава weeklyRoundFor().
      *
      * @return Collection<int, QuizQuestion>
      */
     public function weeklyQuestions(?Carbon $at = null): Collection
     {
-        $weekKey = ($at ?? Carbon::now('Europe/Sofia'))
-            ->copy()->setTimezone('Europe/Sofia')->isoFormat('GGGG-[W]WW');
-
-        return QuizQuestion::query()
-            ->active()
-            ->get()
-            ->sortBy(fn (QuizQuestion $q) => md5($q->id.'|'.$weekKey))
+        return $this->inWeeklyOrder(QuizQuestion::query()->active()->get(), $at ?? Carbon::now())
             ->take((int) config('quiz.count', 10))
+            ->values();
+    }
+
+    /**
+     * Седмичният кръг на конкретен играч: въпросите за отговаряне сега и
+     * сметката на седмицата.
+     *
+     * Общият набор е еднакъв за всички, но при „един опит завинаги" въпрос,
+     * отговорен в минала седмица, е мъртъв слот. При 40 въпроса в базата
+     * редовните играчи получаваха набор, решен изцяло в минали седмици, а
+     * страницата отчиташе старите им точки като седмични — „7 от 10" без нито
+     * един отговор. Затова играчът тегли от СВОИТЕ неотговорени въпроси в
+     * същия ред md5(id|седмица): за новодошлия това е точно общият набор, за
+     * редовния — следващите по ред. Отговореното през текущата седмица държи
+     * слота си до понеделник, така че таванът остава quiz.count на седмица.
+     *
+     * @return array{questions: Collection<int, QuizQuestion>, total: int, answered: int, points: int, unanswered: int}
+     */
+    public function weeklyRoundFor(?User $user, ?Carbon $at = null): array
+    {
+        $at = ($at ?? Carbon::now())->copy()->setTimezone('Europe/Sofia');
+
+        /** @var array<int, int> $answeredIds id => позиция, за isset() */
+        $answeredIds = [];
+        $answeredThisWeek = collect();
+
+        if ($user !== null) {
+            $answeredIds = array_flip($user->answeredQuizQuestions()
+                ->pluck('quiz_questions.id')
+                ->map(fn (mixed $id): int => (int) $id)
+                ->all());
+
+            // Седмицата започва в понеделник 00:00 софийско време, а базата е
+            // в UTC: границите влизат в заявката като UTC моменти, иначе
+            // неделя 23:30 и понеделник 00:30 биха попаднали в една седмица.
+            $weekStart = $at->copy()->startOfWeek(Carbon::MONDAY);
+
+            $answeredThisWeek = $user->answeredQuizQuestions()
+                ->where('quiz_questions.is_active', true)
+                ->wherePivot('answered_at', '>=', $weekStart->copy()->utc())
+                ->wherePivot('answered_at', '<', $weekStart->copy()->addWeek()->utc())
+                ->get(['quiz_questions.id']);
+        }
+
+        $unanswered = $this->inWeeklyOrder(
+            QuizQuestion::query()->active()->get()->reject(fn (QuizQuestion $q) => isset($answeredIds[$q->id])),
+            $at,
+        );
+
+        $questions = $unanswered
+            ->take(max(0, (int) config('quiz.count', 10) - $answeredThisWeek->count()))
+            ->values();
+
+        return [
+            'questions' => $questions,
+            'total' => $answeredThisWeek->count() + $questions->count(),
+            'answered' => $answeredThisWeek->count(),
+            'points' => $answeredThisWeek->filter(fn (QuizQuestion $q) => $q->pivot->first_correct_at !== null)->count(),
+            'unanswered' => $unanswered->count(),
+        ];
+    }
+
+    /**
+     * Подредбата на седмицата: md5(id|ISO седмица в софийско време) —
+     * детерминистична, без състояние и без крон.
+     *
+     * @param  Collection<int, QuizQuestion>  $questions
+     * @return Collection<int, QuizQuestion>
+     */
+    private function inWeeklyOrder(Collection $questions, Carbon $at): Collection
+    {
+        $weekKey = $at->copy()->setTimezone('Europe/Sofia')->isoFormat('GGGG-[W]WW');
+
+        return $questions
+            ->sortBy(fn (QuizQuestion $q) => md5($q->id.'|'.$weekKey))
             ->values();
     }
 
@@ -146,6 +221,29 @@ class QuizProgressService
                 'name' => $user->name,
                 'points' => (int) $user->points,
             ]);
+    }
+
+    /**
+     * Колко неотговорени активни въпроса остават на най-напредналия скорошен
+     * играч — по него се мери дали понеделник ще има какво ново да му даде.
+     * Скорошен = отговарял в последните $days дни: който е спрял да играе, не
+     * диктува темпото. null, ако в прозореца никой не е играл.
+     */
+    public function fewestUnansweredAmongRecentPlayers(int $days = 28): ?int
+    {
+        $since = Carbon::now()->subDays($days);
+
+        $players = User::query()
+            ->whereNull('banned_at')
+            ->whereHas('answeredQuizQuestions', fn ($query) => $query->where('quiz_question_user.answered_at', '>=', $since))
+            ->withCount(['answeredQuizQuestions as answered_active' => fn ($query) => $query->where('quiz_questions.is_active', true)])
+            ->get();
+
+        if ($players->isEmpty()) {
+            return null;
+        }
+
+        return max(0, QuizQuestion::query()->active()->count() - (int) $players->max('answered_active'));
     }
 
     /**

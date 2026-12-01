@@ -19,28 +19,14 @@ class QuizController extends Controller
     {
         $user = request()->user();
 
-        // Въпросите на СЕДМИЦАТА: един и същ набор за всички, нов всеки
-        // понеделник — виж QuizProgressService::weeklyQuestions().
-        $weekly = $progress->weeklyQuestions();
+        // Въпросите на СЕДМИЦАТА — до quiz.count нови всеки понеделник. Един
+        // опит на въпрос завинаги, затова влезлият играч тегли само от
+        // въпросите, на които още не е отговарял, а седмичната сметка брои
+        // само отговорите от тази седмица — виж weeklyRoundFor().
+        $now = Carbon::now('Europe/Sofia');
+        $round = $progress->weeklyRoundFor($user, $now);
 
-        // Един опит на въпрос — завинаги: отговорен (вярно ИЛИ грешно)
-        // въпрос не се показва повече. Точки идват само от нови въпроси.
-        $spentIds = [];
-        $weeklyPoints = 0;
-
-        if ($user !== null) {
-            $pivots = $user->answeredQuizQuestions()
-                ->whereIn('quiz_questions.id', $weekly->pluck('id'))
-                ->get();
-
-            foreach ($pivots as $answered) {
-                $spentIds[] = $answered->id;
-                $weeklyPoints += $answered->pivot->first_correct_at !== null ? 1 : 0;
-            }
-        }
-
-        $questions = $weekly
-            ->reject(fn (QuizQuestion $q) => in_array($q->id, $spentIds, true))
+        $questions = $round['questions']
             ->map(fn (QuizQuestion $q) => [
                 'id' => $q->id,
                 'question' => $q->question,
@@ -53,10 +39,13 @@ class QuizController extends Controller
             'result' => null,
             'stats' => $progress->statsFor($user),
             'leaderboard' => $progress->leaderboard(),
-            'week' => (int) Carbon::now('Europe/Sofia')->isoWeek(),
-            'weeklyTotal' => $weekly->count(),
-            'weeklyAnswered' => count($spentIds),
-            'weeklyPoints' => $weeklyPoints,
+            'week' => (int) $now->isoWeek(),
+            'weeklyTotal' => $round['total'],
+            'weeklyAnswered' => $round['answered'],
+            'weeklyPoints' => $round['points'],
+            // Неотговорени въпроси изобщо (вкл. показаните): 0 значи, че
+            // следващият понеделник няма да донесе нищо ново на този играч.
+            'unansweredLeft' => $round['unanswered'],
         ]);
     }
 
@@ -78,7 +67,19 @@ class QuizController extends Controller
         // Историята и точките се пазят само за влезли потребители; гостите
         // играят точно както преди — нищо не се персистира.
         $user = $request->user();
-        $result['new_points'] = $user !== null ? $progress->record($user, $result['review']) : 0;
+        $recorded = $user !== null
+            ? $progress->record($user, $result['review'])
+            : ['points' => 0, 'previously_answered' => []];
+
+        $result['new_points'] = $recorded['points'];
+
+        // Вече отговорен въпрос (стар таб, гост, влязъл по средата) се
+        // оценява, но не носи точка — прегледът трябва да го казва, иначе
+        // верният отговор изглежда „изгубен".
+        $result['review'] = array_map(fn (array $row): array => [
+            ...$row,
+            'previously_answered' => in_array($row['id'], $recorded['previously_answered'], true),
+        ], $result['review']);
 
         // Рендер върху POST е умишлен trade-off: нищо не се персистира за гост,
         // затова няма смислен GET, към който да redirect-нем; резултатът живее

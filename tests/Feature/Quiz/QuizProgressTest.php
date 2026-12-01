@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Models\QuizAttempt;
 use App\Models\QuizQuestion;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 
 beforeEach(function () {
@@ -73,6 +74,53 @@ it('отчита новите точки от текущия кръг', function
     $this->actingAs($user)
         ->post('/quiz', ['answers' => quizAnswers($questions)])
         ->assertInertia(fn (Assert $page) => $page->where('result.new_points', 2));
+});
+
+it('пази избрания отговор, за да може грешен ключ да се преоцени', function () {
+    $user = User::factory()->create();
+    $answered = QuizQuestion::factory()->correct(2)->create();
+    $skipped = QuizQuestion::factory()->create();
+
+    $this->actingAs($user)->post('/quiz', ['answers' => [
+        ['id' => $answered->id, 'choice' => 3],
+        ['id' => $skipped->id, 'choice' => null],
+    ]])->assertOk();
+
+    $chosen = DB::table('quiz_question_user')
+        ->where('user_id', $user->id)
+        ->pluck('chosen_option', 'quiz_question_id');
+
+    expect($chosen[$answered->id])->toBe(3)
+        ->and($chosen[$skipped->id])->toBeNull();
+});
+
+it('казва в прегледа кой въпрос вече е бил отговорен и затова не носи точка', function () {
+    $user = User::factory()->create();
+    $old = QuizQuestion::factory()->create();
+    $new = QuizQuestion::factory()->create();
+
+    $this->actingAs($user)->post('/quiz', ['answers' => quizAnswers([$old])]);
+
+    // Стар таб или гост, влязъл по средата: същият въпрос идва пак, заедно с нов.
+    $this->actingAs($user)
+        ->post('/quiz', ['answers' => quizAnswers([$old, $new])])
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('result.score', 2)
+            ->where('result.new_points', 1)
+            ->where('result.review.0.previously_answered', true)
+            ->where('result.review.1.previously_answered', false)
+        );
+});
+
+it('при гост нищо не е „вече отговорено“', function () {
+    $questions = QuizQuestion::factory()->count(2)->create();
+
+    $this->post('/quiz', ['answers' => quizAnswers($questions)])
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('result.new_points', 0)
+            ->where('result.review.0.previously_answered', false)
+            ->where('result.review.1.previously_answered', false)
+        );
 });
 
 it('показва точките и тавана на страницата на куиза', function () {

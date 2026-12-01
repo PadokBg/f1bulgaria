@@ -14,17 +14,24 @@ const props = defineProps({
     result: { type: Object, default: null }, // != null => режим резултат/ревю
     stats: { type: Object, default: () => ({ points: 0, available: 0 }) },
     leaderboard: { type: Array, default: () => [] },
-    // ISO номерът на седмицата — наборът въпроси е един за всички и се сменя
-    // всеки понеделник.
+    // ISO номерът на седмицата — въпросите се сменят всеки понеделник.
     week: { type: Number, default: null },
+    // Сметката на ТАЗИ седмица: само отговорите от понеделник насам. Влезлият
+    // получава само въпроси, на които още не е отговарял.
     weeklyTotal: { type: Number, default: 0 },
     weeklyAnswered: { type: Number, default: 0 },
     weeklyPoints: { type: Number, default: 0 },
+    // Неотговорени въпроси изобщо — 0 значи, че понеделник няма да донесе нищо ново.
+    unansweredLeft: { type: Number, default: 0 },
 });
 
 const weeklyDone = computed(() => props.weeklyTotal > 0 && props.weeklyAnswered >= props.weeklyTotal);
 
 const currentUser = computed(() => usePage().props.auth?.user ?? null);
+
+// Отговорил е на всеки активен въпрос още в минали седмици: нищо за тази
+// седмица и нищо ново напред, докато не се добавят въпроси.
+const answeredEverything = computed(() => currentUser.value !== null && props.weeklyTotal === 0 && props.stats.available > 0);
 
 // ── Режим куиз ────────────────────────────────────────────────────────────
 const selected = reactive({});
@@ -36,7 +43,14 @@ const allAnswered = computed(() => props.questions.length > 0 && answeredCount.v
 const submit = () => {
     submitting.value = true;
     const answers = props.questions.map((q) => ({ id: q.id, choice: selected[q.id] ?? null }));
-    router.post(route('quiz.score'), { answers }, { preserveScroll: false, onFinish: () => (submitting.value = false) });
+    router.post(route('quiz.score'), { answers }, {
+        preserveScroll: false,
+        // Менюто prefetch-ва /quiz при hover и Inertia пази отговора 30 s:
+        // без изчистване „Към въпросите на седмицата“ може да покаже точно
+        // току-що отговорените въпроси, а повторният отговор не носи точка.
+        onSuccess: () => router.flushAll(),
+        onFinish: () => (submitting.value = false),
+    });
 };
 const restart = () => router.visit(route('quiz'));
 
@@ -58,6 +72,10 @@ const position = computed(() => {
     return Math.min(20, 4 + Math.round(((0.8 - pct.value) / 0.8) * 16));
 });
 const points = computed(() => F1_POINTS[position.value - 1] ?? 0);
+// Влезлият вижда точките, които реално влизат в класацията — F1 точките по
+// позиция (25 за P1) се четяха като спечелени и не съвпадаха с класацията.
+// Те остават само за госта, чийто резултат не се пази никъде.
+const earnedPoints = computed(() => (currentUser.value ? (props.result?.new_points ?? 0) : points.value));
 const isPerfect = computed(() => props.result && props.result.total > 0 && props.result.score === props.result.total);
 const wrongCount = computed(() => (props.result ? props.result.total - props.result.score : 0));
 
@@ -102,7 +120,7 @@ watch(
         if (!result) {
             return;
         }
-        const target = points.value;
+        const target = earnedPoints.value;
         if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
             displayPoints.value = target;
             return;
@@ -219,6 +237,9 @@ watch(
                             <td class="px-2 py-2.5 sm:px-3">
                                 <div class="font-medium text-zinc-200">{{ item.question }}</div>
                                 <div v-if="!item.is_correct" class="mt-0.5 text-xs text-emerald-400">Вярно: {{ item.options[item.correct_option - 1] }}</div>
+                                <div v-if="item.previously_answered" class="mt-0.5 text-xs text-zinc-500">
+                                    Вече беше отговорен — точка се дава само при първия отговор.
+                                </div>
                             </td>
                             <td class="hidden px-3 py-2.5 md:table-cell" :class="item.is_correct ? 'text-emerald-300' : 'text-red-300 line-through'">
                                 {{ item.chosen_option ? item.options[item.chosen_option - 1] : '— пропуснат' }}
@@ -250,8 +271,7 @@ watch(
                 <h1 class="font-display text-2xl font-black sm:text-3xl">Куизът на Падок<span class="text-red-600">.</span></h1>
             </div>
             <p v-if="week" class="mb-6 text-sm text-zinc-500">
-                Въпросите на седмица <span class="font-semibold text-zinc-300">{{ week }}</span> — еднакви за всички, нови всеки понеделник.
-
+                Въпросите на седмица <span class="font-semibold text-zinc-300">{{ week }}</span>. Един опит на въпрос — точка при верен отговор.
             </p>
             <div v-else class="mb-4" />
 
@@ -273,8 +293,26 @@ watch(
                 </h2>
                 <p class="mx-auto mt-1 max-w-md text-sm text-zinc-400">
                     Взе <span class="font-bold text-emerald-400">{{ weeklyPoints }}</span> от
-                    {{ weeklyTotal }} възможни точки от въпросите на седмица {{ week }}.
-                    Новите идват в понеделник — дотогава виж класацията отдолу.
+                    {{ weeklyTotal }} {{ weeklyTotal === 1 ? 'възможна точка' : 'възможни точки' }} от въпросите на седмица {{ week }}.
+                    <template v-if="unansweredLeft > 0">Новите идват в понеделник — дотогава виж класацията отдолу.</template>
+                    <template v-else>Това бяха последните въпроси, които имаме засега — новите ще се появят тук, щом ги добавим.</template>
+                </p>
+            </section>
+
+            <!-- Отговорил на всичко още в минали седмици: честно „няма нови“,
+                 не стари точки, представени като седмични. -->
+            <section
+                v-else-if="answeredEverything"
+                class="rounded-2xl border border-zinc-700 bg-zinc-900/60 p-6 text-center"
+            >
+                <p class="text-3xl" aria-hidden="true">🏁</p>
+                <h2 class="mt-2 font-display text-xl font-black text-white">
+                    Отговори на всички въпроси
+                </h2>
+                <p class="mx-auto mt-1 max-w-md text-sm text-zinc-400">
+                    Мина всичките {{ stats.available }} въпроса, които имаме засега, и събра
+                    <span class="font-bold text-emerald-400">{{ stats.points }}</span> {{ stats.points === 1 ? 'точка' : 'точки' }}.
+                    Новите ще се появят тук, щом ги добавим — дотогава виж класацията отдолу.
                 </p>
             </section>
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\QuizQuestion;
+use App\Services\Quiz\QuizProgressService;
 use App\Services\Quiz\QuizQuestionGenerator;
 use Illuminate\Console\Command;
 
@@ -21,37 +22,53 @@ use Illuminate\Console\Command;
  * в базата, така че без този списък моделът предлага същите отново и се плаща
  * два пъти за същия отказ.
  *
- * От графика върви с --top-up: дописва само когато активните паднат под
- * quiz.pool_target — куизът яде по 10 въпроса на седмица и без поток от нови
- * машината за връщане спира.
+ * От графика върви с --top-up в понеделник сутрин и дописва колкото липсва
+ * на по-голямата от две нужди: басейнът да не пада под quiz.pool_target (за
+ * новодошлите) и най-напредналият скорошен играч да има пълен седмичен кръг
+ * от неотговорени въпроси. Само първата нужда не стига: всеки отговор
+ * изразходва въпроса завинаги, а активните не намаляват, така че при 40
+ * активни генераторът спря на 16.09.2026 и редовните играчи останаха без
+ * нови въпроси.
  */
 class GenerateQuizQuestionsCommand extends Command
 {
     protected $signature = 'padok:generate-quiz-questions
         {--count= : Колко НОВИ въпроса да бъдат записани (по подразбиране quiz.generate_batch)}
-        {--top-up : Генерира само ако активните въпроси са под quiz.pool_target}';
+        {--top-up : Генерира само колкото липсва до quiz.pool_target активни или до пълен кръг за най-напредналия играч}';
 
     protected $description = 'Генерира куиз въпроси с двойна LLM проверка; дописва на кръгове до искания брой.';
 
-    public function handle(QuizQuestionGenerator $generator): int
+    public function handle(QuizQuestionGenerator $generator, QuizProgressService $progress): int
     {
         $active = QuizQuestion::query()->active()->count();
         $poolTarget = (int) config('quiz.pool_target', 40);
+        $missing = 0;
 
-        if ($this->option('top-up') && $active >= $poolTarget) {
-            $this->info("Басейнът е пълен: {$active} активни (цел {$poolTarget}) — пропускаме.");
+        if ($this->option('top-up')) {
+            $fewestUnanswered = $progress->fewestUnansweredAmongRecentPlayers();
+            $roundGap = $fewestUnanswered === null ? 0 : (int) config('quiz.count', 10) - $fewestUnanswered;
+            $missing = max(0, $poolTarget - $active, $roundGap);
 
-            return self::SUCCESS;
+            if ($missing < 1) {
+                $this->info(sprintf(
+                    'Няма нужда от нови: %d активни (цел %d), най-напредналият играч има още %s неотговорени — пропускаме.',
+                    $active,
+                    $poolTarget,
+                    $fewestUnanswered ?? '—',
+                ));
+
+                return self::SUCCESS;
+            }
         }
 
         $batch = max(1, (int) config('quiz.generate_batch', 10));
         $want = (int) ($this->option('count') ?: $batch);
 
-        // При --top-up искаме толкова, колкото липсва до целта, но не повече от
-        // един пакет наведнъж: празен басейн иначе би направил десетки заявки
-        // към LLM-а в един крон.
+        // При --top-up искаме толкова, колкото липсва, но не повече от един
+        // пакет наведнъж: празен басейн иначе би направил десетки заявки към
+        // LLM-а в един крон.
         if ($this->option('top-up')) {
-            $want = min($want, max(0, $poolTarget - $active));
+            $want = min($want, $missing);
         }
 
         if ($want < 1) {
