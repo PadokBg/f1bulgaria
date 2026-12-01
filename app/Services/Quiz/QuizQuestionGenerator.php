@@ -30,6 +30,15 @@ class QuizQuestionGenerator
     /** Колко независими проверителя трябва да са единодушни. */
     private const VERIFIERS = 2;
 
+    /**
+     * Тавани на отговора. С размисъл (Claude Haiku 5.5) мисленето се брои в
+     * max_tokens: старите 4096/512 биха стигали за чернови без мислене, но
+     * проверителят на 512 спира, преди да отговори.
+     */
+    private const DRAFT_MAX_TOKENS = 16000;
+
+    private const VERIFY_MAX_TOKENS = 4096;
+
     public function __construct(private readonly LlmClient $llm) {}
 
     /**
@@ -134,7 +143,7 @@ class QuizQuestionGenerator
                 ],
                 'required' => ['questions'],
             ],
-            4096,
+            self::DRAFT_MAX_TOKENS,
         );
 
         return array_values((array) ($response['input']['questions'] ?? []));
@@ -167,7 +176,7 @@ class QuizQuestionGenerator
                         ],
                         'required' => ['chosen_option', 'confidence', 'ambiguous'],
                     ],
-                    512,
+                    self::VERIFY_MAX_TOKENS,
                 );
             } catch (Throwable $e) {
                 Log::warning("Quiz verifier {$i} се провали: {$e->getMessage()}");

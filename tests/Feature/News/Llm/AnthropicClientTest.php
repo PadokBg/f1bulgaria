@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Services\News\Llm\AnthropicClient;
 use App\Services\News\Llm\LlmException;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 
@@ -114,6 +115,54 @@ it('completeWithTool връща input от tool_use блока', function () {
     ])
         ->and($result['input_tokens'])->toBe(50)
         ->and($result['output_tokens'])->toBe(25);
+});
+
+it('по подразбиране (новините) налага инструмента и ползва модела от конфигурацията', function () {
+    Http::fake([ANTHROPIC_URL => Http::response([
+        'content' => [['type' => 'tool_use', 'id' => 'toolu_1', 'name' => 'classify_f1_news', 'input' => ['ok' => true]]],
+        'usage' => ['input_tokens' => 1, 'output_tokens' => 1],
+    ], 200)]);
+
+    app(AnthropicClient::class)->completeWithTool('система', 'въпрос', 'classify_f1_news', ['type' => 'object']);
+
+    Http::assertSent(fn (Request $request) => $request['model'] === 'claude-haiku-4-5'
+        && $request['tool_choice'] === ['type' => 'tool', 'name' => 'classify_f1_news']
+        && $request['system'] === 'система'
+        && ! isset($request['output_config']));
+});
+
+it('без налагане на инструмента оставя модела да мисли — свой модел, effort и auto избор', function () {
+    Http::fake([ANTHROPIC_URL => Http::response([
+        'content' => [
+            // Claude Haiku 5.5 мисли по подразбиране; текстът на размисъла е празен.
+            ['type' => 'thinking', 'thinking' => '', 'signature' => 'sig'],
+            ['type' => 'tool_use', 'id' => 'toolu_1', 'name' => 'answer_quiz_question', 'input' => ['chosen_option' => 2]],
+        ],
+        'usage' => ['input_tokens' => 7, 'output_tokens' => 9],
+    ], 200)]);
+
+    $client = new AnthropicClient(model: 'claude-haiku-5-5', forceToolChoice: false, effort: 'high');
+    $result = $client->completeWithTool('система', 'въпрос', 'answer_quiz_question', ['type' => 'object']);
+
+    expect($result['input'])->toBe(['chosen_option' => 2]);
+
+    Http::assertSent(fn (Request $request) => $request['model'] === 'claude-haiku-5-5'
+        && $request['tool_choice'] === ['type' => 'auto']
+        && $request['output_config'] === ['effort' => 'high']
+        && str_starts_with($request['system'], 'система')
+        && str_contains($request['system'], 'answer_quiz_question'));
+});
+
+it('complete намира текста и когато отговорът започва с thinking блок', function () {
+    Http::fake([ANTHROPIC_URL => Http::response([
+        'content' => [
+            ['type' => 'thinking', 'thinking' => '', 'signature' => 'sig'],
+            ['type' => 'text', 'text' => 'Здравей'],
+        ],
+        'usage' => ['input_tokens' => 3, 'output_tokens' => 4],
+    ], 200)]);
+
+    expect(app(AnthropicClient::class)->complete('s', 'u')['content'])->toBe('Здравей');
 });
 
 it('completeWithTool хвърля LlmException ако няма tool_use блок', function () {

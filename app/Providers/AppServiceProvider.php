@@ -7,6 +7,7 @@ use App\Services\News\Llm\AnthropicClient;
 use App\Services\News\Llm\FallbackLlmClient;
 use App\Services\News\Llm\LlmClient;
 use App\Services\News\Llm\MistralClient;
+use App\Services\Quiz\QuizQuestionGenerator;
 use App\Support\Seo;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -55,6 +56,27 @@ class AppServiceProvider extends ServiceProvider
                 $driver,
                 $fallbackDriver,
             );
+        });
+
+        // Куизът може да е на друг доставчик от новините: там грешният факт
+        // струва точки на играчите, а безплатният модел на новините сгреши
+        // 12 от 15 въпроса (01.12.2026). Празно quiz.llm_driver = новините.
+        // Биндва се генераторът, не контекстуално LlmClient: контекстуалният
+        // биндинг би заобиколил подменения в тестовете LlmClient.
+        $this->app->bind(QuizQuestionGenerator::class, function (Application $app): QuizQuestionGenerator {
+            $driver = (string) config('quiz.llm_driver', '');
+
+            return new QuizQuestionGenerator(match ($driver) {
+                '' => $app->make(LlmClient::class),
+                // Без принудителен tool_choice — моделът мисли, преди да отговори.
+                'anthropic' => new AnthropicClient(
+                    model: (string) config('quiz.llm_model', '') ?: null,
+                    forceToolChoice: false,
+                    effort: (string) config('quiz.llm_effort', '') ?: null,
+                    timeout: (int) config('quiz.llm_timeout', 300) ?: null,
+                ),
+                default => $this->makeLlmDriver($app, $driver),
+            });
         });
     }
 

@@ -29,6 +29,23 @@ class AnthropicClient implements LlmClient
     private const ANTHROPIC_VERSION = '2023-06-01';
 
     /**
+     * @param  string|null  $model  null = services.anthropic.model
+     * @param  bool  $forceToolChoice  true = tool_choice към конкретния инструмент (новините).
+     *                                 false = tool_choice auto + изрична инструкция: Claude
+     *                                 Haiku 5.5 мисли, преди да отговори, само така — при
+     *                                 принудителен избор пропуска размисъла (а Opus 5.5 и
+     *                                 Sonnet 5.5 изобщо го отказват с 400).
+     * @param  string|null  $effort  output_config.effort (low…max); null = подразбирането на модела
+     * @param  int|null  $timeout  секунди за цялата заявка; null = services.anthropic.timeout
+     */
+    public function __construct(
+        private readonly ?string $model = null,
+        private readonly bool $forceToolChoice = true,
+        private readonly ?string $effort = null,
+        private readonly ?int $timeout = null,
+    ) {}
+
+    /**
      * Свободен текстов отговор.
      *
      * @return array{content: string, input_tokens: int, output_tokens: int}
@@ -45,7 +62,16 @@ class AnthropicClient implements LlmClient
             ],
         ]);
 
-        $content = data_get($data, 'content.0.text');
+        // По тип, не по позиция: по-новите модели започват с thinking блок.
+        $content = null;
+
+        foreach ((array) data_get($data, 'content', []) as $block) {
+            if (($block['type'] ?? null) === 'text') {
+                $content = $block['text'] ?? null;
+
+                break;
+            }
+        }
 
         if (! is_string($content) || $content === '') {
             throw new LlmException('Неочакван отговор от Anthropic API (липсва текстово съдържание).');
@@ -77,7 +103,9 @@ class AnthropicClient implements LlmClient
     ): array {
         $data = $this->dispatch([
             'max_tokens' => $maxTokens,
-            'system' => $systemPrompt,
+            'system' => $this->forceToolChoice
+                ? $systemPrompt
+                : $systemPrompt."\n\nОтговори единствено с извикване на инструмента `{$toolName}`.",
             'messages' => [
                 ['role' => 'user', 'content' => $userPrompt],
             ],
@@ -86,7 +114,9 @@ class AnthropicClient implements LlmClient
                 'description' => 'Връща структуриран резултат според схемата.',
                 'input_schema' => $toolSchema,
             ]],
-            'tool_choice' => ['type' => 'tool', 'name' => $toolName],
+            'tool_choice' => $this->forceToolChoice
+                ? ['type' => 'tool', 'name' => $toolName]
+                : ['type' => 'auto'],
         ]);
 
         foreach (data_get($data, 'content', []) as $block) {
@@ -105,7 +135,7 @@ class AnthropicClient implements LlmClient
     /**
      * Изпраща заявка към /messages с retry/backoff и връща декодирания JSON.
      *
-     * @param  array<string, mixed>  $payload  тяло без `model` (добавя се тук)
+     * @param  array<string, mixed>  $payload  тяло без `model` и `output_config` (добавят се тук)
      * @return array<string, mixed>
      *
      * @throws LlmException
@@ -119,6 +149,12 @@ class AnthropicClient implements LlmClient
             throw new LlmUnavailableException('Липсва ANTHROPIC_API_KEY в конфигурацията.');
         }
 
+        $body = [...$payload, 'model' => $this->model ?? $config['model']];
+
+        if ($this->effort !== null) {
+            $body['output_config'] = ['effort' => $this->effort];
+        }
+
         try {
             $response = Http::baseUrl($config['base_url'])
                 ->withHeaders([
@@ -126,9 +162,9 @@ class AnthropicClient implements LlmClient
                     'anthropic-version' => self::ANTHROPIC_VERSION,
                     'content-type' => 'application/json',
                 ])
-                ->timeout((int) ($config['timeout'] ?? self::DEFAULT_TIMEOUT_SECONDS))
+                ->timeout($this->timeout ?? (int) ($config['timeout'] ?? self::DEFAULT_TIMEOUT_SECONDS))
                 ->retry(self::MAX_ATTEMPTS, $this->backoff(...), $this->shouldRetry(...), throw: true)
-                ->post('/messages', [...$payload, 'model' => $config['model']]);
+                ->post('/messages', $body);
         } catch (RequestException $e) {
             // Статус + съобщението на API-то (напр. "credit balance is too
             // low") — без ключа/хедърите. Иначе 400 е неразгадаем от лога.

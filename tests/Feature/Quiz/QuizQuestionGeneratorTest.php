@@ -7,6 +7,12 @@ use App\Models\User;
 use App\Services\News\Llm\LlmClient;
 use App\Services\Quiz\QuizQuestionGenerator;
 
+beforeEach(function () {
+    // Подмененият LlmClient стига до генератора само когато куизът е на
+    // доставчика на новините — независимо какво пише в локалния .env.
+    config(['quiz.llm_driver' => '']);
+});
+
 function draftResponse(array $questions): array
 {
     return ['input' => ['questions' => $questions], 'input_tokens' => 10, 'output_tokens' => 20];
