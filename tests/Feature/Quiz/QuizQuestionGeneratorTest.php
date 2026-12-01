@@ -56,6 +56,28 @@ it('записва активен въпрос при единодушни пр�
         ->and($saved->source_note)->toContain('ФИА');
 });
 
+it('дава на генератора правилата за изписване на имената и „Гран при“', function () {
+    // На 01.12.2026 излязоха „Бръмбъм (Brabham)“, „Тиръл (Tyrrell)“ и
+    // „Гран При“ — правилото „утвърдена транскрипция“ само по себе си не стигна.
+    $systemPrompt = null;
+
+    $llm = $this->mock(LlmClient::class);
+    $llm->shouldReceive('completeWithTool')->once()
+        ->withArgs(function (...$args) use (&$systemPrompt) {
+            $systemPrompt = $args[0];
+
+            return $args[2] === 'draft_quiz_questions';
+        })
+        ->andReturn(draftResponse([]));
+
+    app(QuizQuestionGenerator::class)->generate(1);
+
+    expect($systemPrompt)
+        ->toContain('Брабам, Тирел')
+        ->toContain('Без латиница в скоби')
+        ->toContain('„Гран при на Монако“, никога „Гран При“');
+});
+
 it('отхвърля, когато проверител посочи друг отговор', function () {
     $llm = $this->mock(LlmClient::class);
     $llm->shouldReceive('completeWithTool')->once()
