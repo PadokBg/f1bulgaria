@@ -149,8 +149,12 @@ img {
     width: 570px;
 }
 
+/* break-all (от темата на Laravel) цепеше всяка дума в линк по средата:
+   „Спри имейлит" на един ред, „е" на следващия. break-word пренася дълъг
+   адрес само когато не се събира на ред сам. */
 .inner-body a {
-    word-break: break-all;
+    overflow-wrap: break-word;
+    word-wrap: break-word;
 }
 
 /* Subcopy */
