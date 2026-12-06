@@ -59,6 +59,21 @@ class User extends Authenticatable implements FilamentUser
         ];
     }
 
+    /**
+     * Акаунтите през Google нямат парола (null). От Laravel 13.45 бисквитката
+     * „запомни ме“ е вързана за хеша на паролата и при null изобщо не важи:
+     * такъв човек излиза след два часа без активност. С празния низ
+     * бисквитката пак важи, и издадените досега също, защото носят точно
+     * отпечатъка на ''. Щом човекът си зададе парола, старите бисквитки
+     * отпадат, както при всяка смяна на парола. Вход с парола пак е
+     * невъзможен: Hash::check() отказва празен хеш, а hasPassword чете
+     * самата колона, не този метод.
+     */
+    public function getAuthPassword(): string
+    {
+        return $this->password ?? '';
+    }
+
     public function canAccessPanel(Panel $panel): bool
     {
         return $this->isActiveAdmin();
