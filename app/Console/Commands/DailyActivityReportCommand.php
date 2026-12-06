@@ -6,11 +6,13 @@ namespace App\Console\Commands;
 
 use App\Mail\DailyActivityMail;
 use App\Models\AuthEvent;
+use App\Models\DeferredMail;
 use App\Models\NewsletterSend;
 use App\Models\Race;
 use App\Models\RaceDataRecap;
 use App\Models\Season;
 use App\Models\User;
+use App\Services\Mail\MailQuota;
 use App\Services\Newsletter\NewsletterAudience;
 use App\Services\Ops\QueueHealthInspector;
 use App\Services\Predictions\PredictionLockService;
@@ -272,8 +274,23 @@ class DailyActivityReportCommand extends Command
             $problems[] = [
                 'label' => 'дневният лимит на пощата',
                 'text' => "Масови вълни днес: {$bulkWaves}, получатели: {$recipients} — до {$estimate} писма при таван "
-                    ."{$cap} на ден. Над тавана доставчикът отказва, всеки получател се проваля поотделно, а "
-                    .'командата пак излиза с успех — точно така изчезваха писма в състезателните петъци и недели.',
+                    ."{$cap} на ден. Каквото не се е събрало, не е изгубено: чака в отложените писма и тръгва утре "
+                    .'от '.MailQuota::RESUME_HOUR.':00. Писмата с краен срок (подсещане, „на живо“) обаче отпадат — '
+                    .'за състезателните уикенди трябват по-малко вълни на ден или платен план.',
+            ];
+        }
+
+        // Отложените писма (MailBacklog) тръгват на следващия ден. Чакащо повече
+        // от ден след часа си значи, че лимитът е пълен всеки ден или кронът спи.
+        $deferredPending = DeferredMail::query()->pending()->count();
+        $deferredStuck = DeferredMail::query()->pending()->where('not_before', '<', now()->subDay())->count();
+
+        if ($deferredStuck > 0) {
+            $problems[] = [
+                'label' => 'отложените писма',
+                'text' => "{$this->plural($deferredStuck, 'отложено писмо чака', 'отложени писма чакат')} повече от ден "
+                    .'след часа си. Праща ги padok:send-mail-backlog (на час, 10-21 ч.), само докато има място в '
+                    .'дневния лимит — ако той е пълен всеки ден, опашката не намалява.',
             ];
         }
 
@@ -290,12 +307,17 @@ class DailyActivityReportCommand extends Command
                 .' (редът се пише преди разпращането: доказва тръгнала команда, не доставени писма).';
         }
 
+        if ($deferredPending > 0) {
+            $line .= " Отложени заради дневния лимит, чакат: {$deferredPending}.";
+        }
+
         return [
             'waves' => $waves,
             'bulk_waves' => $bulkWaves,
             'recipients' => $recipients,
             'estimate' => $estimate,
             'cap' => $cap,
+            'deferred_pending' => $deferredPending,
             'problems' => $problems,
             'line' => $line,
         ];

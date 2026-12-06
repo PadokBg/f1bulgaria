@@ -80,13 +80,18 @@ class PredictionReminderCommand extends Command
         $deadlineText = $deadline->setTimezone('Europe/Sofia')->format('d.m.Y, H:i').' ч.';
         $hoursLeft = $this->humanRemaining($deadline);
 
+        // Подсещането не се отлага за утре: „още нямаш прогноза" и „след около
+        // N часа" са верни само в момента на пращане, а дотогава човекът може
+        // вече да е подал прогноза. Над дневния лимит отпада, както и досега.
+        $sendNowOrNever = now();
+
         foreach ($recipients as $user) {
             $this->sendMail($user, new PredictionReminderMail(
                 $race,
                 $deadlineText,
                 $hoursLeft,
                 URL::signedRoute('newsletter.user-unsubscribe', ['user' => $user->id]),
-            ));
+            ), $sendNowOrNever);
         }
 
         $this->markSent($race);
