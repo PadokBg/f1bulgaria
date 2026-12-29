@@ -39,7 +39,10 @@ class GameLapReviewResource extends Resource
 
     protected static ?string $modelLabel = 'обиколка за преглед';
 
-    protected static ?string $pluralModelLabel = 'обиколки за преглед';
+    protected static ?string $pluralModelLabel = 'Обиколки за преглед';
+
+    // Bulgarian headings take one capital letter, not one for each word.
+    protected static bool $hasTitleCaseModelLabel = false;
 
     protected static bool $isGloballySearchable = false;
 

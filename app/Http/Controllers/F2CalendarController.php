@@ -19,7 +19,7 @@ class F2CalendarController extends Controller
     {
         $season = $year !== null
             ? F2Season::query()->where('year', $year)->first()
-            : F2Season::current();
+            : F2Season::currentWith('races');
 
         abort_if($year !== null && $season === null, 404);
 

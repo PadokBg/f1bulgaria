@@ -13,7 +13,7 @@ const {
     activeDialog, authUser, classificationTime, feedbackSaved, focusDialog, forcedLandscape, formatMs, guestSaveKept,
     hasPlayed, isMobile, newRace, onShared, openGameFeedback, podiumCta, podiumDialog, podiumGapLine, quit, RACE_PENALTY_SECONDS,
     raceGuestLead, raceHasTrace, raceMeta, raceResult, raceShareLead, raceSubmitError, raceSubmitting, raceTotalLaps,
-    replaying, RIVAL_COUNT, selectedTrack, settings, shareRaceRivalId, startReplay, trackNameBg, trackOutline,
+    replaying, RIVAL_COUNT, selectedTrack, settings, shareRaceRivalId, signedOut, startReplay, trackNameBg, trackOutline,
     // W3.4: the race's level and length (raceLevels.js)
     raceBoardLabel, raceChoice,
     // The page's own GameIcon: a static import here would share a module with
@@ -138,6 +138,11 @@ onMounted(() => {
                             </div>
                             <div v-else-if="raceSubmitError" class="mt-2 text-xs text-red-400" role="alert">
                                 {{ raceSubmitError }}
+                                <a
+                                    v-if="signedOut"
+                                    href="/game/save-lap"
+                                    class="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-red-300 underline decoration-red-400/40 underline-offset-4 hover:text-red-200"
+                                >Вход</a>
                             </div>
                             <div v-else-if="raceMeta" class="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs">
                                 <span
@@ -161,7 +166,10 @@ onMounted(() => {
                                  (/game/save-lap goes through /login and back). The
                                  stash is sent on mount, for 24 h. -->
                             <div v-else-if="!authUser" class="mt-2 text-xs text-zinc-300">
-                                <p v-if="guestSaveKept" class="text-[11px] text-zinc-400">
+                                <p v-if="guestSaveKept && guestSaveKept < raceResult.totalMs" class="text-[11px] text-zinc-400">
+                                    Тук пазим по-бързото ти състезание на тази писта: {{ formatMs(guestSaveKept) }}. Регистрирай се и то влиза в класацията само.
+                                </p>
+                                <p v-else-if="guestSaveKept" class="text-[11px] text-zinc-400">
                                     Регистрирай се и те връщаме тук — времето влиза в класацията само. Пазим го 24 часа.
                                 </p>
                                 <p class="mt-1 text-sm text-zinc-300">
@@ -286,7 +294,7 @@ onMounted(() => {
                             :href="route('register', { src: 'game' })"
                             class="inline-flex min-h-11 basis-full items-center justify-center rounded-xl bg-[#e10600] px-4 py-2.5 text-center text-sm font-bold uppercase tracking-wider text-white transition hover:bg-[#ff0800]"
                         >
-                            Регистрирай се и запази състезанието
+                            {{ guestSaveKept ? 'Регистрирай се и запази състезанието' : 'Регистрирай се' }}
                         </a>
                         <button
                             ref="podiumCta"
@@ -299,7 +307,9 @@ onMounted(() => {
                         >
                             Ново състезание
                         </button>
+                        <!-- The lap from the grid is not kept, so a sprint has nothing to show again. -->
                         <button
+                            v-if="podiumRace.laps > 1"
                             type="button"
                             class="inline-flex min-h-11 min-w-11 items-center justify-center whitespace-nowrap rounded-xl border border-zinc-700 px-2.5 text-sm font-semibold text-zinc-300 transition hover:bg-zinc-800 disabled:cursor-wait disabled:opacity-60"
                             aria-label="Повторение"

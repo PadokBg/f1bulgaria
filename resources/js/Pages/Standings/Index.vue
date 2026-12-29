@@ -1,5 +1,6 @@
 <script setup>
 import TeamBrand from '@/Components/Team/TeamBrand.vue';
+import EmptyState from '@/Components/UI/EmptyState.vue';
 import SeasonSelect from '@/Components/UI/SeasonSelect.vue';
 import TableShell from '@/Components/UI/TableShell.vue';
 import PublicLayout from '@/Layouts/PublicLayout.vue';
@@ -23,6 +24,9 @@ const props = defineProps({
 
 const tab = ref('drivers');
 
+// Rows come from results alone, so before the first race there are none.
+const hasResults = computed(() => props.drivers.length > 0 || props.constructors.length > 0);
+
 const goToSeason = (e) => {
     const year = Number(e.target.value);
     router.visit(route('standings.year', year));
@@ -38,7 +42,11 @@ const goToSeason = (e) => {
             <SeasonSelect v-if="seasons.length" :seasons="seasons" :selected="season" @change="goToSeason" />
         </div>
 
-        <div class="mb-6 inline-flex rounded-lg border border-zinc-800 bg-zinc-900/60 p-1">
+        <EmptyState v-if="!hasResults">
+            {{ season ? `През сезон ${season} още няма резултати.` : 'Още няма резултати.' }} Класирането тръгва с първото състезание.
+        </EmptyState>
+
+        <div v-if="hasResults" class="mb-6 inline-flex rounded-lg border border-zinc-800 bg-zinc-900/60 p-1">
             <button
                 class="rounded-md px-4 py-2 text-sm font-medium transition duration-200"
                 :class="tab === 'drivers' ? 'bg-red-600 text-white' : 'text-zinc-400 hover:text-white'"
@@ -57,17 +65,18 @@ const goToSeason = (e) => {
             </button>
         </div>
 
-        <TableShell v-if="tab === 'drivers'">
+        <TableShell v-if="hasResults && tab === 'drivers'">
             <table class="w-full whitespace-nowrap text-sm">
+                <caption class="sr-only">Класиране на пилотите, сезон {{ season }}</caption>
                 <thead class="bg-zinc-900/80 text-left text-xs uppercase tracking-wide text-zinc-500">
                     <!-- „Отбор" и „Победи" падат под sm: на 360px точките иначе
                          стартират извън екрана, а те са целият смисъл на екрана. -->
                     <tr>
-                        <th class="px-2 py-2.5 w-10 sm:px-4 sm:w-12">#</th>
-                        <th class="px-2 py-2.5 sm:px-4">Пилот</th>
-                        <th class="hidden px-4 py-2.5 sm:table-cell">Отбор</th>
-                        <th class="hidden px-4 py-2.5 text-center sm:table-cell">Победи</th>
-                        <th class="px-2 py-2.5 text-right sm:px-4">Точки</th>
+                        <th scope="col" class="px-2 py-2.5 w-10 sm:px-4 sm:w-12">#</th>
+                        <th scope="col" class="px-2 py-2.5 sm:px-4">Пилот</th>
+                        <th scope="col" class="hidden px-4 py-2.5 sm:table-cell">Отбор</th>
+                        <th scope="col" class="hidden px-4 py-2.5 text-center sm:table-cell">Победи</th>
+                        <th scope="col" class="px-2 py-2.5 text-right sm:px-4">Точки</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-zinc-800/60">
@@ -116,14 +125,15 @@ const goToSeason = (e) => {
             </table>
         </TableShell>
 
-        <TableShell v-else>
+        <TableShell v-else-if="hasResults">
             <table class="w-full whitespace-nowrap text-sm">
+                <caption class="sr-only">Класиране на конструкторите, сезон {{ season }}</caption>
                 <thead class="bg-zinc-900/80 text-left text-xs uppercase tracking-wide text-zinc-500">
                     <tr>
-                        <th class="px-2 py-2.5 w-10 sm:px-4 sm:w-12">#</th>
-                        <th class="px-2 py-2.5 sm:px-4">Конструктор</th>
-                        <th class="hidden px-4 py-2.5 text-center sm:table-cell">Победи</th>
-                        <th class="px-2 py-2.5 text-right sm:px-4">Точки</th>
+                        <th scope="col" class="px-2 py-2.5 w-10 sm:px-4 sm:w-12">#</th>
+                        <th scope="col" class="px-2 py-2.5 sm:px-4">Конструктор</th>
+                        <th scope="col" class="hidden px-4 py-2.5 text-center sm:table-cell">Победи</th>
+                        <th scope="col" class="px-2 py-2.5 text-right sm:px-4">Точки</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-zinc-800/60">

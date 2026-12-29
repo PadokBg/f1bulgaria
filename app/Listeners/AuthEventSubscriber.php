@@ -9,13 +9,14 @@ use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
 use Illuminate\Auth\Events\Registered;
-use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Request;
 use Throwable;
 
 /**
  * Записва събитията от автентикацията в auth_events (одит лог).
- * Регистриран в AppServiceProvider чрез Event::subscribe().
+ *
+ * The framework finds the handle* methods here by itself (event discovery).
+ * Never register the class by hand as well: every event is then written twice.
  */
 class AuthEventSubscriber
 {
@@ -47,19 +48,6 @@ class AuthEventSubscriber
             'ip_address' => $this->request->ip(),
             'user_agent' => $this->request->userAgent(),
         ]);
-    }
-
-    /**
-     * @return array<class-string, string>
-     */
-    public function subscribe(Dispatcher $events): array
-    {
-        return [
-            Registered::class => 'handleRegistered',
-            Login::class => 'handleLogin',
-            Logout::class => 'handleLogout',
-            Failed::class => 'handleFailed',
-        ];
     }
 
     private function record(string $type, mixed $user): void

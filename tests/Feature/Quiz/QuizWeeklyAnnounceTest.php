@@ -112,3 +112,22 @@ it('провал на Telegram не проваля писмата', function () 
 
     Mail::assertSent(QuizWeeklyMail::class, 1);
 });
+
+it('не обещава еднакви въпроси за всички, нито в писмото, нито в канала', function () {
+    // Since 01.12.2026 a regular player gets the next questions he has not
+    // answered; only new players and guests share the common ten.
+    QuizQuestion::factory()->count(5)->create();
+    User::factory()->create();
+
+    $this->telegram->shouldReceive('send')->once()
+        ->withArgs(fn (string $text): bool => str_contains($text, '10 нови въпроса.') && ! str_contains($text, 'еднакви'))
+        ->andReturn(1);
+
+    $this->artisan('padok:quiz-monday')->assertSuccessful();
+
+    Mail::assertSent(QuizWeeklyMail::class, function (QuizWeeklyMail $mail): bool {
+        expect($mail->render())->toContain('10 въпроса.')->not->toContain('еднакви');
+
+        return true;
+    });
+});

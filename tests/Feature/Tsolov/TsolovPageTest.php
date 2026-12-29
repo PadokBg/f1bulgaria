@@ -94,6 +94,34 @@ it('пази последното класиране, когато новият 
 
     $this->get('/tsolov')
         ->assertInertia(fn (Assert $page) => $page
+            ->where('profile.season', 2026)
             ->where('profile.season_stats.points', 220)
             ->where('profile.season_stats.championship_position', 2));
+});
+
+it('заглавието на класирането носи сезона, чиито числа стоят под него', function () {
+    $fromFile = require config_path('tsolov.php');
+
+    $this->get('/tsolov')->assertInertia(fn (Assert $page) => $page->where('profile.season', $fromFile['season']));
+
+    foreach ([2026 => 220, 2027 => 18] as $year => $points) {
+        $season = F2Season::create(['year' => $year, 'is_current' => $year === 2027]);
+        F2Driver::create([
+            'f2_season_id' => $season->id,
+            'first_name' => 'Nikola',
+            'last_name' => 'Tsolov',
+            'slug' => 'nikola-tsolov',
+            'position' => 2,
+            'points' => $points,
+        ]);
+    }
+
+    $this->get('/tsolov')
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('profile.season', 2027)
+            ->where('profile.season_stats.points', 18));
+
+    expect(file_get_contents(resource_path('js/Pages/Tsolov.vue')))
+        ->toContain('Сезон {{ profile.season }} във Формула 2')
+        ->not->toContain('Сезон 2026');
 });

@@ -8,6 +8,7 @@ use App\Models\GameLapRecord;
 use App\Models\GameRaceRecord;
 use App\Services\Game\NodeReplayRunner;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
@@ -15,6 +16,7 @@ use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Преиграва записания вход на цялото състезание — играч, ботове и контакти —
@@ -22,10 +24,10 @@ use Illuminate\Support\Facades\Log;
  *
  * Преиграното е авторитетното: при съвпадение записът приема времето,
  * наказанията и окончателната позиция от сървъра, плюс кадрите на духа за
- * задочните битки. Инфраструктурен проблем дава 'error' и състезанието ОСТАВА
- * в класацията — не наказваме играч без доказателство.
+ * задочните битки. A failure of ours gives 'error': the race leaves the boards
+ * until game:review-sweep has had it replayed, as a lap does.
  */
-class ValidateGameRaceJob implements ShouldQueue
+class ValidateGameRaceJob implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable;
     use InteractsWithQueue;
@@ -41,11 +43,39 @@ class ValidateGameRaceJob implements ShouldQueue
      */
     private const TOLERANCE_MS = 120;
 
+    /**
+     * The longest one replay may take: three laps with six cars need some 8 s
+     * on the server, an overloaded machine five times that. The same order as
+     * in ValidateGameLapJob: this < $timeout < the overlap lock < retry_after.
+     */
+    public const REPLAY_SECONDS = 60;
+
     public int $timeout = 120;
 
-    public int $tries = 2;
+    /** One job a race in the queue, as for laps. */
+    public int $uniqueFor = 86400;
+
+    /**
+     * How often the queue may hand the job out. Waiting for the lock below
+     * counts as an attempt, so two were too few: after a worker that died in
+     * the middle the lock stays until it expires, and the player's next race
+     * on that track ran out of attempts and stayed 'pending' for good. Twelve
+     * waits of 15 s are longer than the lock lives.
+     */
+    public int $tries = 12;
+
+    /** A job that throws gets one more try, as before. */
+    public int $maxExceptions = 2;
+
+    /** Past the timeout Node has long been stopped (REPLAY_SECONDS): not a case for a retry. */
+    public bool $failOnTimeout = true;
 
     public function __construct(public readonly int $recordId) {}
+
+    public function uniqueId(): string
+    {
+        return (string) $this->recordId;
+    }
 
     /**
      * Две валидации на един потребител+писта биха си изтрили взаимно духа
@@ -64,8 +94,24 @@ class ValidateGameRaceJob implements ShouldQueue
         return [
             (new WithoutOverlapping("game-race:{$record->user_id}:{$record->track_slug}"))
                 ->releaseAfter(15)
-                ->expireAfter(180),
+                // Longer than $timeout, shorter than the queue's retry_after:
+                // the job of a dead worker finds its own lock gone.
+                ->expireAfter(150),
         ];
+    }
+
+    /**
+     * The queue gave the job up: 'error' says so, where 'pending' would promise
+     * a replay that never comes and keep the time on the boards for good.
+     */
+    public function failed(?Throwable $e): void
+    {
+        $this->markUnverified();
+
+        Log::error('game: състезанието остана без преиграване', [
+            'record' => $this->recordId,
+            'error' => $e?->getMessage(),
+        ]);
     }
 
     public function handle(NodeReplayRunner $runner): void
@@ -89,7 +135,7 @@ class ValidateGameRaceJob implements ShouldQueue
         $trackFile = public_path("game-tracks/{$record->track_slug}.json");
 
         if (! file_exists($trackFile)) {
-            $record->update(['verify_status' => 'error']);
+            $this->markUnverified();
 
             return;
         }
@@ -97,10 +143,10 @@ class ValidateGameRaceJob implements ShouldQueue
         $result = $runner->run('scripts/game/validate-race.mjs', [
             'trackFile' => $trackFile,
             'trace' => $record->input_trace,
-        ], $record->id);
+        ], $record->id, self::REPLAY_SECONDS);
 
         if ($result === null) {
-            $record->update(['verify_status' => 'error']);
+            $this->markUnverified();
 
             return;
         }
@@ -167,11 +213,21 @@ class ValidateGameRaceJob implements ShouldQueue
         ]);
     }
 
+    /** As in ValidateGameLapJob: off the boards, but a verdict already given stays. */
+    private function markUnverified(): void
+    {
+        GameRaceRecord::query()
+            ->whereKey($this->recordId)
+            ->where('verify_status', 'pending')
+            ->update(['verify_status' => 'error']);
+    }
+
     /**
      * Кадрите се пазят само за НАЙ-ДОБРОТО състезание на потребителя на
      * пистата и борда — останалите са мъртво тегло от стотици KB. Изборът и
      * чистенето са една транзакция със заключени редове. Per board (W3.4):
-     * a Новак sprint must never cost the user their Шампион ghost.
+     * a Новак sprint must never cost the user their Шампион ghost. Races from
+     * the locked game stay out of it, as in GameLapRecord::pruneGhostFrames().
      */
     private function pruneGhostFrames(GameRaceRecord $record): void
     {
@@ -179,6 +235,7 @@ class ValidateGameRaceJob implements ShouldQueue
             $best = GameRaceRecord::query()
                 ->counted()
                 ->onBoard($record->level, $record->laps)
+                ->where('driven_locked', false)
                 ->where('user_id', $record->user_id)
                 ->where('track_slug', $record->track_slug)
                 ->whereNotNull('ghost_frames')
@@ -193,6 +250,7 @@ class ValidateGameRaceJob implements ShouldQueue
 
             GameRaceRecord::query()
                 ->onBoard($record->level, $record->laps)
+                ->where('driven_locked', false)
                 ->where('user_id', $record->user_id)
                 ->where('track_slug', $record->track_slug)
                 ->where('id', '!=', $best->id)

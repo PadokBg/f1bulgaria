@@ -92,7 +92,7 @@ const countdownText = computed(() => {
                 Сезонът приключи — виж резултатите в „Приключени“.
             </p>
 
-            <div class="grid gap-3">
+            <div class="grid grid-cols-1 gap-3">
                 <Link
                     v-for="race in visibleRaces"
                     :key="race.id"

@@ -24,7 +24,7 @@ const posClass = (pos) => ({
 <template>
     <section class="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/40">
         <div class="border-b border-zinc-800 bg-black/30 px-5 py-4">
-            <h2 class="font-display text-lg font-bold text-white">🏆 All-time класиране</h2>
+            <h2 class="font-display text-lg font-bold text-white">🏆 Класиране за всички времена</h2>
             <p class="text-sm text-zinc-500">Най-успешните пилоти на тази писта (всички сезони в базата)</p>
         </div>
 

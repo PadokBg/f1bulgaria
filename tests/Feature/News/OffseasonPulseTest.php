@@ -126,7 +126,7 @@ it('опцията --force заобикаля guard-овете', function () {
     Mail::assertSentCount(1);
 });
 
-it('рендерира отброяването, новините и отписването', function () {
+it('рендерира датата на следващия старт, новините и отписването', function () {
     $mail = new OffseasonPulseMail(
         [['title' => 'Лятна сага', 'url' => 'https://padok.bg/news/lyatna-saga']],
         countdown: ['race' => 'Гран при на Нидерландия', 'when' => 'Нд, 23.08 — 16:00 ч.', 'days' => 14],
@@ -136,7 +136,11 @@ it('рендерира отброяването, новините и отпис�
 
     $html = $mail->render();
 
-    expect($html)->toContain('14 дни')
+    // The date, not the days left: a mail over the daily limit leaves a day or
+    // more later, and the number in it would be wrong by then.
+    expect($html)->toContain('Гран при на Нидерландия')
+        ->and($html)->toContain('Нд, 23.08 — 16:00 ч. (софийско време)')
+        ->and($html)->not->toContain('14 дни')
         ->and($html)->toContain('Лятна сага')
         ->and($html)->toContain('Ландо Норис')
         ->and($html)->toContain('newsletter/unsubscribe/tok-pr');

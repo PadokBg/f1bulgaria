@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Models\Race;
 use App\Services\Races\RaceNameLocalizer;
 use Illuminate\Support\Carbon;
+use Inertia\Testing\AssertableInertia as Assert;
 
 function localizer(): RaceNameLocalizer
 {
@@ -61,4 +62,53 @@ it('forRace пада към картата, ако състезанието ня
     $race->name = 'Spanish Grand Prix';
 
     expect(localizer()->forRace($race))->toBe('Гран при на Мадрид');
+});
+
+it('казва мястото на български, а когато пистата и държавата са една дума, само веднъж', function (?string $jolpicaId, string $circuit, string $country, string $place) {
+    $race = new Race(['jolpica_id' => $jolpicaId, 'circuit' => $circuit, 'country' => $country]);
+
+    expect(localizer()->place($race))->toBe($place);
+})->with([
+    'Лас Вегас' => ['vegas', 'Las Vegas Strip Street Circuit', 'United States', 'Лас Вегас, САЩ'],
+    'другото изписване' => ['americas', 'Circuit of the Americas', 'USA', 'Остин, САЩ'],
+    'Монако' => ['monaco', 'Circuit de Monaco', 'Monaco', 'Монако'],
+    'писта извън играта' => ['madring', 'Madring', 'Spain', 'Мадрид, Испания'],
+    'стара писта' => ['hockenheimring', 'Hockenheimring', 'Germany', 'Hockenheimring, Германия'],
+    'непозната държава' => ['nyama', 'Some Circuit', 'Testland', 'Some Circuit, Testland'],
+    'без данни' => [null, '', '', ''],
+]);
+
+it('има българско място за всяка писта, чието Гран при има българско име, и за всяка държава от календара', function () {
+    $circuits = collect(config('race-names-bg'))->except('overrides')->keys();
+    // As Jolpica spells them in the calendars of 2025 and 2026.
+    $countries = [
+        'Australia', 'Austria', 'Azerbaijan', 'Bahrain', 'Belgium', 'Brazil', 'Canada', 'China', 'Hungary', 'Italy', 'Japan',
+        'Malaysia', 'Mexico', 'Monaco', 'Netherlands', 'Qatar', 'Saudi Arabia', 'Singapore', 'Spain', 'UAE', 'UK', 'USA',
+    ];
+
+    $latin = $circuits->map(fn (string $id): string => localizer()->place(new Race(['jolpica_id' => $id, 'circuit' => 'Latin', 'country' => 'USA'])))
+        ->merge(collect($countries)->map(fn (string $country): string => localizer()->place(new Race(['jolpica_id' => 'monza', 'circuit' => 'Latin', 'country' => $country]))))
+        ->filter(fn (string $place): bool => preg_match('/[A-Za-z]/', $place) === 1);
+
+    expect($circuits)->toContain('vegas', 'madring', 'sepang')
+        ->and($latin->values()->all())->toBe([]);
+});
+
+it('страницата на кръга показва българското място и пази английските имена за другите', function () {
+    $race = Race::factory()->create([
+        'jolpica_id' => 'vegas',
+        'circuit' => 'Las Vegas Strip Street Circuit',
+        'country' => 'United States',
+    ]);
+
+    $this->get(route('races.show', $race))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('place', 'Лас Вегас, САЩ')
+            ->where('race.circuit', 'Las Vegas Strip Street Circuit')
+            ->where('race.country', 'United States'));
+
+    expect(file_get_contents(resource_path('js/Pages/Races/Show.vue')))
+        ->toContain('{{ place }}')
+        ->not->toContain('{{ race.country }}');
 });

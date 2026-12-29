@@ -52,7 +52,10 @@ class GameLobbyState
     /** What the season order reads from a race; races carry far more. */
     private const SEASON_COLUMNS = ['id', 'season_id', 'jolpica_id', 'round', 'race_datetime_utc'];
 
-    public function __construct(private readonly WeekTrackResolver $weekTrack) {}
+    public function __construct(
+        private readonly WeekTrackResolver $weekTrack,
+        private readonly GameAccess $access,
+    ) {}
 
     /**
      * @param  array<int, array<string, mixed>>  $catalogue  public/game-tracks/index.json
@@ -285,7 +288,7 @@ class GameLobbyState
     /** Keyed by the simulation version: a version bump (board reset) frees every track. */
     private function tracksWithLapsKey(): string
     {
-        return 'game.lobby.tracks-with-laps.v'.(int) config('game.sim_version', 3);
+        return 'game.lobby.tracks-with-laps.v'.(int) config('game.sim_version', 3).$this->access->cacheSuffix();
     }
 
     /** The season of the latest race already run, on any circuit. */

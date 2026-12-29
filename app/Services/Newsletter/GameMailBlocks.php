@@ -31,8 +31,8 @@ use Illuminate\Support\Carbon;
  * whole week so each recipient can get their own line.
  *
  * Rows are the boards' own `counted()` scope, so a lap still waiting for the
- * server replay (verify_status 'pending' or 'error') can reach a digest the
- * same way it reaches the site board. Accepted on purpose: the site's rule is
+ * server replay (verify_status 'pending') can reach a digest the same way it
+ * reaches the site board. Accepted on purpose: the site's rule is
  * „no penalty without evidence", the replay usually finishes within seconds
  * of the lap, and a verified-only mail would go blank whenever the queue
  * worker is down — which has happened.

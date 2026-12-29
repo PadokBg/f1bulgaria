@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\AuthEvent;
 use App\Models\GameFailure;
 use App\Models\GameSessionEvent;
 use App\Models\GameVisit;
@@ -15,7 +16,8 @@ Artisan::command('inspire', function () {
 
 // Суровите събития от играта живеят RETENTION_DAYS (виж GameSessionEvent),
 // посещенията — година (GameVisit); агрегатите в game_sessions остават.
-Schedule::command('model:prune', ['--model' => [GameSessionEvent::class, GameVisit::class]])
+// The sign-in log (AuthEvent: e-mail, IP address, browser) lives 90 days too.
+Schedule::command('model:prune', ['--model' => [GameSessionEvent::class, GameVisit::class, AuthEvent::class]])
     ->dailyAt('04:10')
     ->timezone('Europe/Sofia')
     ->onOneServer();

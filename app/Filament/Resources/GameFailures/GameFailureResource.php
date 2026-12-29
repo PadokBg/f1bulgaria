@@ -32,7 +32,10 @@ class GameFailureResource extends Resource
 
     protected static ?string $modelLabel = 'срив на играта';
 
-    protected static ?string $pluralModelLabel = 'сривове на играта';
+    protected static ?string $pluralModelLabel = 'Сривове на играта';
+
+    // Bulgarian headings take one capital letter, not one for each word.
+    protected static bool $hasTitleCaseModelLabel = false;
 
     protected static bool $isGloballySearchable = false;
 

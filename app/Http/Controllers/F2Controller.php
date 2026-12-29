@@ -16,7 +16,7 @@ class F2Controller extends Controller
 {
     public function index(): Response
     {
-        return $this->render(F2Season::current());
+        return $this->render(F2Season::currentWith('drivers'));
     }
 
     public function season(int $year): Response

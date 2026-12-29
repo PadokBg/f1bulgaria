@@ -22,7 +22,7 @@ defineProps({
                 v-for="prediction in predictions"
                 :key="prediction.id"
                 :href="route('races.show', prediction.race_id)"
-                class="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 transition duration-200 hover:border-red-600/50 hover:bg-zinc-900"
+                class="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 transition duration-200 hover:border-red-600/50 hover:bg-zinc-900"
             >
                 <div>
                     <div class="font-semibold text-white">Кръг {{ prediction.race?.round }} — {{ prediction.race?.name }}</div>
@@ -31,7 +31,7 @@ defineProps({
                     </div>
                 </div>
                 <div class="text-right">
-                    <div v-if="prediction.points !== null && prediction.points !== undefined" class="font-display text-xl font-bold tabular-nums text-red-600">
+                    <div v-if="prediction.points !== null && prediction.points !== undefined" class="whitespace-nowrap font-display text-xl font-bold tabular-nums text-red-600">
                         {{ prediction.points }} т.
                     </div>
                     <div v-else class="text-xs text-zinc-500">Все още не е точкувана</div>

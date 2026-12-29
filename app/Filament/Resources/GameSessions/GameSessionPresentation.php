@@ -234,7 +234,8 @@ class GameSessionPresentation
                 // App\Support\InAppBrowser::detect(), stored by StoreGameSessionRequest.
                 'in_app' => match ((string) $value) {
                     'instagram' => 'Instagram', 'facebook' => 'Facebook', 'messenger' => 'Messenger',
-                    'telegram' => 'Telegram', 'viber' => 'Viber', 'tiktok' => 'TikTok', default => 'Няма (обикновен браузър)',
+                    'telegram' => 'Telegram', 'viber' => 'Viber', 'tiktok' => 'TikTok',
+                    'linkedin' => 'LinkedIn', 'webview' => 'Друго приложение', default => 'Няма (обикновен браузър)',
                 },
                 default => $values[(string) $value] ?? (string) $value,
             }];

@@ -9,6 +9,7 @@ use App\Services\Game\GameLapReviewService;
 use App\Support\LapTime;
 use Filament\Actions\Action;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Enums\RecordActionsPosition;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 
@@ -59,6 +60,8 @@ class GameLapReviewsTable
                 SelectFilter::make('verify_status')->label('Статус')->options(self::STATUS_LABELS)->default('review'),
                 SelectFilter::make('review_reason')->label('Причина')->options(GameLapRecord::REVIEW_REASON_LABELS),
             ])
+            // First, not last: at 1440 px the two buttons stood behind the scroll.
+            ->recordActionsPosition(RecordActionsPosition::BeforeColumns)
             ->recordActions([
                 Action::make('approve')
                     ->label('Одобри')

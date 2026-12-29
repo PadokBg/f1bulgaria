@@ -107,7 +107,7 @@ it('не вдига аларма в темата заради празнина �
 });
 
 it('не проверява покритието при изключена игра', function () {
-    config(['features.game' => false]);
+    config(['features.game' => false, 'features.game_opens_at' => null]);
     Race::factory()->create(['jolpica_id' => 'madring', 'race_datetime_utc' => now()->addDays(3)]);
 
     $section = gameTracksSection();
@@ -116,6 +116,18 @@ it('не проверява покритието при изключена иг�
         ->and($section['uncovered'])->toBe([])
         ->and($section['line'])->toBe('Играта е изключена (FEATURE_GAME).');
 });
+
+it('says until when the game is locked, and does not call it a fault', function (string $opensAt, string $line) {
+    config(['features.game' => false, 'features.game_opens_at' => $opensAt]);
+
+    $section = gameTracksSection();
+
+    expect($section['line'])->toBe($line)
+        ->and($section['problems'])->toBe([]);
+})->with([
+    'ahead' => ['2027-01-11T10:30', 'Играта е заключена до 11.01, 10:30 ч.'],
+    'passed and still locked' => ['2026-10-19T10:30', 'Играта още е заключена, а трябваше да отвори на 19.10, 10:30 ч. Отваря я FEATURE_GAME.'],
+]);
 
 it('показва реда в конзолния преглед', function () {
     Race::factory()->create(['jolpica_id' => 'madring', 'race_datetime_utc' => now()->addDays(30)]);

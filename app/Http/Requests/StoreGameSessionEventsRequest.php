@@ -14,6 +14,11 @@ use Illuminate\Validation\Validator;
 
 class StoreGameSessionEventsRequest extends FormRequest
 {
+    private const MAX_EVENTS = 30;
+
+    /** All elements of a batch, at every depth. 30 events with every key the rules know are 1,200. */
+    private const MAX_ELEMENTS = 1500;
+
     public function authorize(): bool
     {
         $session = $this->route('session');
@@ -27,6 +32,10 @@ class StoreGameSessionEventsRequest extends FormRequest
      * 100 ms, the longest frame to 10 ms): rounded here, before the rules,
      * exactly like a guest start's (GameVisit::coarseNumbers). Anything that
      * is not an event with a data array is left for the rules to judge.
+     *
+     * A batch no page can send is refused here: the validator unfolds each of
+     * the forty events.* rules over every element before it looks at max:30,
+     * so 2 KB of zeros would hold a PHP process for seconds.
      */
     protected function prepareForValidation(): void
     {
@@ -35,6 +44,8 @@ class StoreGameSessionEventsRequest extends FormRequest
         if (! is_array($events)) {
             return;
         }
+
+        abort_if(count($events) > self::MAX_EVENTS || count($events, COUNT_RECURSIVE) > self::MAX_ELEMENTS, 422);
 
         foreach ($events as $index => $event) {
             if (is_array($event) && is_array($event['data'] ?? null)) {
@@ -54,7 +65,7 @@ class StoreGameSessionEventsRequest extends FormRequest
     public function rules(): array
     {
         $rules = [
-            'events' => ['required', 'array', 'list', 'min:1', 'max:30'],
+            'events' => ['required', 'array', 'list', 'min:1', 'max:'.self::MAX_EVENTS],
             'events.*' => ['required', 'array:sequence,type,active_ms,data'],
             'events.*.sequence' => ['required', 'integer', 'between:1,4096', 'distinct'],
             'events.*.type' => ['required', Rule::in(array_keys(GameSessionEvent::LABELS))],

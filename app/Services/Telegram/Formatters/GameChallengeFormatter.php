@@ -7,7 +7,6 @@ namespace App\Services\Telegram\Formatters;
 use App\Services\Game\GameWeekPromo;
 use App\Services\Telegram\TelegramText;
 use App\Support\LapTime;
-use App\Support\PublicName;
 use Illuminate\Support\Collection;
 
 /**
@@ -113,7 +112,7 @@ class GameChallengeFormatter
             $lines[] = sprintf(
                 '%s %s — <b>%s</b>',
                 $medals[$i] ?? '·',
-                TelegramText::escape(PublicName::short($row['name'])),
+                TelegramText::memberName($row['name']),
                 LapTime::format($row['lap_ms']),
             );
         }
@@ -129,7 +128,7 @@ class GameChallengeFormatter
             $lines[] = sprintf(
                 '🏁 Състезание (%s): %s — <b>%s</b>',
                 TelegramText::escape($board),
-                TelegramText::escape(PublicName::short($raceWinner['name'])),
+                TelegramText::memberName($raceWinner['name']),
                 LapTime::format($raceWinner['total_ms']),
             );
         }

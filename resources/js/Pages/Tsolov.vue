@@ -177,10 +177,10 @@ const tsolovShare = computed(() => {
             </div>
         </section>
 
-        <!-- Сезон 2026 във F2 — класиране + челен сблъсък (източник: config/tsolov.php) -->
+        <!-- Сезонът във F2 — класиране + челен сблъсък (източник: config/tsolov.php) -->
         <section v-if="stats" class="mx-auto mt-8 max-w-3xl rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-6">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 class="font-display text-lg font-bold text-white">Сезон 2026 във Формула 2 — {{ profile.current_team }}</h2>
+                <h2 class="font-display text-lg font-bold text-white">Сезон {{ profile.season }} във Формула 2 — {{ profile.current_team }}</h2>
                 <span class="text-sm text-zinc-500">№{{ profile.car_number }}</span>
             </div>
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -20,6 +21,28 @@ class F2Season extends Model
     {
         return static::query()->where('is_current', true)->first()
             ?? static::query()->orderByDesc('year')->first();
+    }
+
+    /**
+     * The current season, or the newest one that has such rows: from 1 January
+     * f2:sync asks for the new year and makes a season with nothing in it.
+     *
+     * @param  'drivers'|'races'  $relation
+     */
+    public static function currentWith(string $relation): ?self
+    {
+        return static::query()->whereHas($relation)->orderByDesc('year')->first() ?? static::current();
+    }
+
+    /** The newest season in which the driver has a place in the standings. */
+    public static function lastRanking(string $driverSlug): ?self
+    {
+        return static::query()
+            ->whereHas('drivers', fn (Builder $query) => $query
+                ->where('slug', $driverSlug)
+                ->whereNotNull('position'))
+            ->orderByDesc('year')
+            ->first();
     }
 
     /** @return HasMany<F2Team, $this> */

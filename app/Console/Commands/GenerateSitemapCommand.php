@@ -10,6 +10,7 @@ use App\Models\Race;
 use App\Models\RaceDataRecap;
 use App\Models\Rivalry;
 use App\Models\TeamNewsItem;
+use App\Services\Game\GameAccess;
 use Carbon\CarbonInterface;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
@@ -104,7 +105,11 @@ class GenerateSitemapCommand extends Command
             'engineering' => ['engineering.index'],
         ];
         foreach ($featureStatic as $flag => $routes) {
-            if (config("features.{$flag}")) {
+            // An announced game keeps its address: /game answers 200 with the
+            // announcement (GameAccess).
+            $enabled = $flag === 'game' ? app(GameAccess::class)->hasPage() : config("features.{$flag}");
+
+            if ($enabled) {
                 $names = $names->concat($routes);
             }
         }

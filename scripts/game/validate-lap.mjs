@@ -23,6 +23,10 @@
  * track-limits state to forge. A trace with a line snapshot (restoreForReplay)
  * is a client that skipped the spawn for a rolling start and is refused.
  *
+ * The one worker replays everybody's laps, so what the trace claims must not
+ * decide how long it works: inputs that are not text and a trace longer than
+ * the game ever records are refused before the replay (bad_trace).
+ *
  * Determinism: the replay must be BIT-EXACT with the client. The sim uses
  * only + − × / √ and dmath.js for trigonometry, never Math.sin/cos/tan/
  * atan2/hypot/pow (those differ between engines, even between Chrome and
@@ -45,6 +49,13 @@ import {
     steerClassOf,
 } from '../../resources/js/game/sim.js';
 
+/**
+ * No honest trace is longer. sim.js records from the spawn and throws the whole
+ * recording away past 150 000 ticks (MAX_TRACE_TICKS: the 20 minutes the server
+ * takes for a lap, plus the run-up); a third more is room to raise that.
+ */
+const MAX_TRACE_TICKS = 200_000;
+
 const payloadPath = process.argv[2];
 
 if (!payloadPath) {
@@ -66,9 +77,18 @@ try {
     fail('bad_trace');
 }
 
-const trace = decodeTrace(payload.trace);
+let trace = null;
+try {
+    // Text only, as decodeRaceTrace asks too: out of {"length": 100000000}
+    // Buffer.from() makes that many bytes, and the replay would drive them all.
+    if (typeof JSON.parse(payload.trace).inputs === 'string') {
+        trace = decodeTrace(payload.trace);
+    }
+} catch {
+    // Not a JSON object: refused below.
+}
 
-if (!trace || !trace.start || !(trace.inputs?.length > 0)) {
+if (!trace?.start || trace.inputs.length === 0 || trace.inputs.length > MAX_TRACE_TICKS * 2) {
     fail('bad_trace');
 }
 

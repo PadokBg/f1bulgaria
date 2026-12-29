@@ -8,6 +8,8 @@ export default {
         './storage/framework/views/*.php',
         './resources/views/**/*.blade.php',
         './resources/js/**/*.vue',
+        // Class names kept as data (badge and tyre colours); not the game's code.
+        './resources/js/utils/**/*.js',
     ],
 
     theme: {

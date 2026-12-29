@@ -135,6 +135,8 @@ it('показва вградения браузър в контекста на 
     'instagram' => ['instagram', 'Instagram'],
     'messenger' => ['messenger', 'Messenger'],
     'telegram' => ['telegram', 'Telegram'],
+    'linkedin' => ['linkedin', 'LinkedIn'],
+    'webview' => ['webview', 'Друго приложение'],
     'none' => ['none', 'Няма (обикновен браузър)'],
 ]);
 

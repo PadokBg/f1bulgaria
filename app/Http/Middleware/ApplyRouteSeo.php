@@ -96,7 +96,8 @@ class ApplyRouteSeo
      * there, the ghost the friend is about to race. A slug that is not a
      * catalogue track with a Bulgarian name keeps the page's tags; the search
      * title and the canonical never change, so to a search engine every
-     * variant is the one /game.
+     * variant is the one /game. Only og:url names the track and the rival (and
+     * no utm label), or Facebook would show the card of the bare /game.
      *
      * @param  array{image:array{path:string, width?:int, height?:int, alt?:string}, social_title:string, rival_description:string}  $preview
      */
@@ -114,9 +115,12 @@ class ApplyRouteSeo
         $this->applyImage($seo, [...$preview['image'], 'path' => strtr($preview['image']['path'], [':slug' => $slug])]);
         $seo->ogTitle(strtr($preview['social_title'], [':name' => $name]));
 
+        $address = ['track' => $slug];
         $rival = $this->countedRival($request->query('rival'), $slug);
 
         if ($rival !== null) {
+            $address['rival'] = $rival['id'];
+
             // One pass: a member called „:time" stays „:time".
             $seo->description(strtr($preview['rival_description'], [
                 ':player' => $rival['name'],
@@ -124,6 +128,8 @@ class ApplyRouteSeo
                 ':time' => LapTime::format($rival['ms']),
             ]));
         }
+
+        $seo->shareUrl($seo->resolvedCanonical().'?'.http_build_query($address));
     }
 
     /**
@@ -131,7 +137,7 @@ class ApplyRouteSeo
      * `rival`) when they are a member in good standing with a counted lap on
      * the track: their public name and best lap.
      *
-     * @return array{name:string, ms:int}|null
+     * @return array{id:int, name:string, ms:int}|null
      */
     private function countedRival(mixed $id, string $slug): ?array
     {
@@ -147,6 +153,6 @@ class ApplyRouteSeo
 
         $bestMs = app(LeaderboardService::class)->userBestMs($user, $slug);
 
-        return $bestMs === null ? null : ['name' => $user->publicName(), 'ms' => $bestMs];
+        return $bestMs === null ? null : ['id' => $user->id, 'name' => $user->publicName(), 'ms' => $bestMs];
     }
 }

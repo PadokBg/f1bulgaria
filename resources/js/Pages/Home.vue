@@ -3,6 +3,7 @@ import HeroSection from '@/Components/Hero/HeroSection.vue';
 import DataRecapCard from '@/Components/Homepage/DataRecapCard.vue';
 import ThisDayWidget from '@/Components/Homepage/ThisDayWidget.vue';
 import LiveSessionBanner from '@/Components/LiveSessionBanner.vue';
+import GameAnnouncementStrip from '@/Components/Homepage/GameAnnouncementStrip.vue';
 import GameTeaserWidget from '@/Components/Homepage/GameTeaserWidget.vue';
 import TsolovMeter from '@/Components/Homepage/TsolovMeter.vue';
 import FeaturedNewsCard from '@/Components/News/FeaturedNewsCard.vue';
@@ -25,6 +26,8 @@ const props = defineProps({
     // Огледалото му: позицията в лигата на вече прогнозиралия. null за гост.
     me: { type: Object, default: null },
     gameTeaser: { type: Object, default: null },
+    // The strip in its place while the game is locked and announced.
+    gameAnnouncement: { type: Object, default: null },
     // Цоловметърът; null при изключен флаг или несинхронизиран сезон във Ф2.
     tsolov: { type: Object, default: null },
 });
@@ -35,14 +38,14 @@ const features = computed(() => page.props.features ?? {});
 const allLinks = [
     { label: 'Календар', desc: 'Всички състезания за сезона', route: 'calendar' },
     { label: 'Класиране', desc: 'Пилоти и конструктори', route: 'standings' },
-    { label: 'Отбори', desc: '10-те отбора с branding и статистика', route: 'teams.index' },
-    { label: 'Пилоти', desc: 'Профили, статистика, head-to-head', route: 'drivers.index' },
-    { label: 'Писти', desc: 'История и all-time класирания', route: 'circuits.index', feature: 'circuits' },
+    { label: 'Отбори', desc: 'Отборите, техните пилоти и статистика', route: 'teams.index' },
+    { label: 'Пилоти', desc: 'Профили, статистика и сравнения', route: 'drivers.index' },
+    { label: 'Писти', desc: 'История и класации за всички времена', route: 'circuits.index', feature: 'circuits' },
     { label: 'Сравни пилоти', desc: 'Двама пилоти един до друг', route: 'compare.index', feature: 'compare' },
     { label: 'Дуели', desc: 'Великите съперничества в историята', route: 'rivalries.index', feature: 'rivalries' },
     { label: 'Прогнози', desc: 'Познай подиума и събирай точки', route: 'leaderboard' },
     // `src` marks the placement for the game's cookieless attribution.
-    { label: 'Игра', desc: 'Карай пистите от календара в браузъра', route: 'game', params: { src: 'explore' }, feature: 'game' },
+    { label: 'Игра', desc: 'Пистите от календара, в браузъра', route: 'game', params: { src: 'explore' }, feature: 'game' },
     { label: 'Куиз', desc: 'Провери познанията си за Формула 1.', route: 'quiz', feature: 'quiz' },
     { label: 'Данни', desc: 'Какво показват данните след всеки кръг', route: 'racedata.index', feature: 'data_recap' },
     { label: 'Инженерство', desc: 'Как работи болидът, обяснено на български', route: 'engineering.index', feature: 'engineering' },
@@ -149,6 +152,7 @@ const restNews = computed(() => props.topNews.slice(1));
         <TsolovMeter v-if="tsolov" :tsolov="tsolov" />
 
         <GameTeaserWidget v-if="gameTeaser" :teaser="gameTeaser" />
+        <GameAnnouncementStrip v-else-if="gameAnnouncement" :announcement="gameAnnouncement" />
 
         <!-- Данните от последния кръг. Над новините нарочно: материалът има
              срок и се чете точно в дните след състезанието. -->

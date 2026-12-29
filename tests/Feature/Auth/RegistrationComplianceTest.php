@@ -100,3 +100,22 @@ it('бутонът за Google носи бележката за 16 години 
         expect(file_get_contents(resource_path("js/Pages/Auth/{$page}.vue")))->toContain('<GoogleButton');
     }
 });
+
+it('на старата страница, която не знае за отметката, казва на имейла да се презареди', function () {
+    // The page as it was before the release sends no such field and shows no
+    // error for it: the passwords went empty and nothing else happened.
+    $payload = registrationPayload();
+    unset($payload['age_confirmed']);
+
+    $this->post('/register', $payload)
+        ->assertSessionHasErrors(['email' => 'Обновихме тази страница. Презареди я и опитай пак.']);
+
+    $this->assertGuest();
+    expect(User::query()->count())->toBe(0);
+});
+
+it('на новата страница празната отметка си остава грешка само на отметката', function (mixed $unticked) {
+    $this->post('/register', registrationPayload(['age_confirmed' => $unticked]))
+        ->assertSessionHasErrors('age_confirmed')
+        ->assertSessionDoesntHaveErrors('email');
+})->with(['false' => [false], 'нула' => ['0'], 'празно' => ['']]);

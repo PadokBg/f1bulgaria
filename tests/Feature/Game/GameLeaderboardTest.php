@@ -411,15 +411,26 @@ it('отхвърлен запис не сервира дух', function () {
     $this->getJson("/game/ghost/monza/{$user->id}")->assertNotFound();
 });
 
-it('pending и error обиколките продължават да се броят', function () {
+it('pending обиколката се брои веднага, а error — чак след ново преиграване', function () {
     $user = User::factory()->create();
 
     GameLapRecord::factory()->for($user)->create(['lap_ms' => 91000, 'verify_status' => 'pending']);
-    GameLapRecord::factory()->for($user)->create(['lap_ms' => 93000, 'verify_status' => 'error']);
+    // Our replay failed: nobody knows whether this time is true.
+    $unverified = GameLapRecord::factory()->for($user)->create(['lap_ms' => 63000, 'verify_status' => 'error']);
+    $alone = GameLapRecord::factory()->create(['lap_ms' => 64000, 'verify_status' => 'error']);
 
     $this->getJson('/game/leaderboard/monza')
         ->assertOk()
-        ->assertJsonPath('bests.lap_ms', 91000);
+        ->assertJsonPath('bests.lap_ms', 91000)
+        ->assertJsonPath('top.0.lap_ms', 91000)
+        ->assertJsonPath('total', 1);
+
+    $unverified->update(['verify_status' => 'verified']);
+    $alone->update(['verify_status' => 'rejected']);
+
+    $this->getJson('/game/leaderboard/monza')
+        ->assertJsonPath('bests.lap_ms', 63000)
+        ->assertJsonPath('total', 1);
 });
 
 it('всеки ред носи как е карана най-добрата му обиколка', function () {

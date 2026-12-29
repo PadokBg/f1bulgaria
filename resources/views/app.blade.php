@@ -32,7 +32,7 @@
         <meta property="og:type" content="{{ $seo->resolvedType() }}">
         <meta property="og:title" content="{{ $seo->socialTitle() }}">
         <meta property="og:description" content="{{ $seo->resolvedDescription() }}">
-        <meta property="og:url" content="{{ $seo->resolvedCanonical() }}">
+        <meta property="og:url" content="{{ $seo->resolvedShareUrl() }}">
         <meta property="og:image" content="{{ $seo->resolvedImage() }}">
         @if ($size = $seo->resolvedImageSize())
             <meta property="og:image:width" content="{{ $size[0] }}">
@@ -86,8 +86,9 @@
                 <a href="{{ route('standings') }}">Класиране</a> ·
                 <a href="{{ route('teams.index') }}">Отбори</a> ·
                 <a href="{{ route('drivers.index') }}">Пилоти</a>
-                {{-- /game връща 404 при изключен флаг — не водим ботовете там. --}}
-                @if (config('features.game'))
+                {{-- /game връща 404 при изключен флаг — не водим ботовете там.
+                     Заключена, но обявена, има страница и остава в линковете. --}}
+                @if (app(\App\Services\Game\GameAccess::class)->hasPage())
                     · <a href="{{ route('game') }}">Игра</a>
                 @endif
             </nav>

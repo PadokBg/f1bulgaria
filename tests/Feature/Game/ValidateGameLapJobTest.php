@@ -43,8 +43,9 @@ afterEach(function () {
 it('има retry прозорец над максималното време на валидатора', function () {
     $job = new ValidateGameLapJob(1);
 
-    expect(config('queue.connections.database.retry_after'))
-        ->toBeGreaterThan($job->timeout);
+    // Node is stopped first, then the job; the queue hands it out again last.
+    expect(ValidateGameLapJob::REPLAY_SECONDS)->toBeLessThan($job->timeout)
+        ->and(config('queue.connections.database.retry_after'))->toBeGreaterThan($job->timeout);
 });
 
 it('потвърждава истинска обиколка чрез преиграване в Node', function () {
@@ -318,6 +319,36 @@ it('счупен трейс дава rejected, а не 500', function () {
     'Node не е наличен в тази среда.',
 );
 
+/*
+ * Each of these is refused before the replay. A trace that could hold the
+ * worker would run into REPLAY_SECONDS and end as 'error', not 'rejected'.
+ */
+it('отхвърля веднага трейс, който не може да е от играта', function (Closure $inputs) {
+    $record = GameLapRecord::factory()->for(User::factory()->create())->create([
+        'track_slug' => 'monza',
+        'lap_ms' => 63000,
+        'input_trace' => json_encode(['v' => 4, 'start' => ['spawn' => 1367], 'inputs' => $inputs()]),
+        'sim_version' => 4,
+        'verify_status' => 'pending',
+    ]);
+
+    (new ValidateGameLapJob($record->id))->handle(new NodeReplayRunner);
+
+    expect($record->refresh()->verify_status)->toBe('rejected')
+        ->and($record->steer_class)->toBeNull();
+})->with([
+    // 60 bytes from anybody held the only worker for 90 s and stayed first.
+    'an object that claims a length' => [fn (): array => ['length' => 150_000_000]],
+    'a list of numbers' => [fn (): array => [128, 1, 128, 1]],
+    'a serialized buffer' => [fn (): array => ['type' => 'Buffer', 'data' => [128, 1]]],
+    'no inputs' => [fn (): string => ''],
+    // The game drops a recording over 150 000 ticks; the request lets 620 000 signs in.
+    'text longer than any run' => [fn (): string => base64_encode(str_repeat("\x80\x01", 200_001))],
+])->skip(
+    fn (): bool => trim((string) shell_exec('node --version 2>&1')) === '',
+    'Node не е наличен в тази среда.',
+);
+
 it('отхвърля чакащ job от стара симулация без да стартира валидатора', function () {
     $record = GameLapRecord::factory()->for(User::factory()->create())->create([
         'track_slug' => 'monza',
@@ -344,7 +375,7 @@ function lapReplayReturning(?array $result): NodeReplayRunner
         /** @param array<string, mixed>|null $result */
         public function __construct(private readonly ?array $result) {}
 
-        public function run(string $script, array $payload, int $recordId): ?array
+        public function run(string $script, array $payload, int $recordId, int $timeoutSeconds): ?array
         {
             return $this->result;
         }
@@ -487,6 +518,28 @@ it('праща в преглед първо място с над 2 s предн�
     'P2' => [101000, 'verified'],
 ]);
 
+it('гледа преднината само при обиколка под Злато на официалния дух', function (int $lapMs, string $status, ?Closure $ghost = null) {
+    reviewPublicDir($this, $ghost !== null ? $ghost() : reviewGhost(['fastBotMs' => 80000, 'tiers' => ['gold' => ['lapMs' => 95000]]]));
+    // A young board: one slow time, which any good driver beats by seconds.
+    GameLapRecord::factory()->verified()->create(['track_slug' => 'monza', 'lap_ms' => 130000]);
+
+    $record = pendingReviewLap($lapMs);
+
+    (new ValidateGameLapJob($record->id))->handle(lapReplayReturning(reproducedLapResult($lapMs)));
+
+    expect($record->refresh()->verify_status)->toBe($status)
+        ->and($record->review_reason)->toBe($status === 'review' ? 'p1_margin' : null)
+        ->and($record->user->badges()->exists())->toBe($status === 'verified');
+})->with([
+    'slower than gold' => [101000, 'verified'],
+    'exactly gold' => [95000, 'verified'],
+    'faster than gold' => [94999, 'review'],
+    // Nothing to measure with: the rule looks at every lap, as before.
+    'a ghost without targets' => [101000, 'review', fn (): array => reviewGhost(['fastBotMs' => null])],
+    'targets without gold' => [101000, 'review', fn (): array => reviewGhost(['tiers' => ['silver' => ['lapMs' => 98000]]])],
+    'a ghost from another simulation' => [101000, 'review', fn (): array => reviewGhost(['v' => 3, 'tiers' => ['gold' => ['lapMs' => 95000]]])],
+]);
+
 it('не праща в преглед на празна класация, нито заради собствените обиколки', function () {
     reviewPublicDir($this, reviewGhost(['fastBotMs' => null]));
     $user = User::factory()->create();
@@ -543,6 +596,35 @@ it('дава рекорда на пистата на обиколката, ко�
         ->and($honest->badges()->pluck('slug')->all())->toContain('game-track-record')
         ->and($forged->user->badges()->count())->toBe(0);
 });
+
+it('маха от класацията обиколка, която не успяхме да преиграем, и рекордът минава нататък', function () {
+    reviewPublicDir($this, reviewGhost(['fastBotMs' => null]));
+    $honest = User::factory()->create();
+    $honestLap = GameLapRecord::factory()->for($honest)->verified()->create(['track_slug' => 'monza', 'lap_ms' => 105000]);
+    $waiting = pendingReviewLap(101000);
+
+    app(BadgeService::class)->evaluateForGameLap($honestLap);
+
+    expect(app(LeaderboardService::class)->bests('monza')['lap_ms'])->toBe(101000)
+        ->and($honest->badges()->pluck('slug')->all())->not->toContain('game-track-record');
+
+    (new ValidateGameLapJob($waiting->id))->handle(lapReplayReturning(null));
+
+    expect($waiting->refresh()->verify_status)->toBe('error')
+        ->and(app(LeaderboardService::class)->bests('monza')['lap_ms'])->toBe(105000)
+        ->and(app(LeaderboardService::class)->topLaps('monza')->pluck('user_id')->all())->toBe([$honest->id])
+        ->and($honest->badges()->pluck('slug')->all())->toContain('game-track-record');
+});
+
+it('не взима вече дадена присъда, когато второ преиграване се провали', function (string $verdict) {
+    reviewPublicDir($this, reviewGhost());
+    $record = pendingReviewLap(101000);
+    $record->update(['verify_status' => $verdict]);
+
+    (new ValidateGameLapJob($record->id))->handle(lapReplayReturning(null));
+
+    expect($record->refresh()->verify_status)->toBe($verdict);
+})->with(['verified', 'review', 'rejected']);
 
 it('пази часа на маркиране, когато обиколка в преглед се валидира наново (LB-A33)', function () {
     reviewPublicDir($this, reviewGhost());

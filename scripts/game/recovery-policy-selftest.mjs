@@ -21,7 +21,7 @@ import {
     FRAME_STALL_MS, IMPORT_IDLE_TIMEOUT_MS, LOAD_BAR_START, LOAD_IDLE_TIMEOUT_MS, LOW_POWER_FRAME_STALL_MS, MAX_AUTOMATIC_RECOVERIES,
     QUIET_RESET_MS, REBUILD_DELAY_MS, WATCHDOG_INTERVAL_MS,
     advanceLoadBar, decideRecovery, initialRecoveryState, isFrameStalled, isLateCheck, isLoadStalled, isRepeatLoss, rebuildDuration,
-    rebuildResume,
+    rebuildResume, stalledLoad,
 } from '../../resources/js/game/recoveryPolicy.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -284,6 +284,28 @@ check('load watchdog: an idle timeout that only counts visible time without prog
     assert.equal(isLoadStalled({ ...base, lastProgressAt: 100_000 - LOAD_IDLE_TIMEOUT_MS - 1, thresholdMs: IMPORT_IDLE_TIMEOUT_MS }), false);
     assert.equal(isLoadStalled({ ...base, lastProgressAt: 100_000 - IMPORT_IDLE_TIMEOUT_MS - 1, thresholdMs: IMPORT_IDLE_TIMEOUT_MS }), true);
     assert.ok(IMPORT_IDLE_TIMEOUT_MS >= 2 * LOAD_IDLE_TIMEOUT_MS);
+});
+
+check('a load that stands still: a warm-up that hangs only once the graphics work; before that a file has not come', () => {
+    const game = readFileSync(join(root, 'resources/js/game/Game.js'), 'utf8');
+    const phases = [...game.match(/^const PROGRESS = Object\.freeze\(\{([^}]*)\}\);/m)[1].matchAll(/(\w+): \d+/g)].map((match) => match[1]);
+    const graphics = phases.slice(phases.indexOf('compile'), phases.indexOf('ready'));
+    assert.deepEqual(graphics, ['compile', 'programs', 'frames'], 'Game\'s own phases, in order');
+    for (const phase of phases) {
+        assert.deepEqual(stalledLoad('warmup', phase), graphics.includes(phase)
+            ? { reason: 'warmup_failed', detail: 'warmup_timeout' }
+            : { reason: 'unknown', detail: 'load_timeout' }, phase);
+    }
+    for (const [stage, phase] of [['warmup', null], ['load', null], ['create', 'compile'], ['probe', undefined], [null, 'frames']]) {
+        assert.equal(stalledLoad(stage, phase).detail, 'load_timeout', `${stage}, ${phase}`);
+    }
+    // The two answers lead apart: the rescue look by itself, or the panel with „Опитай пак“ and today's look.
+    assert.equal(decideRecovery(initialRecoveryState(), { reason: stalledLoad('warmup', 'frames').reason, at: T0 }).decision.action, 'safe_retry');
+    const waited = decideRecovery(initialRecoveryState(), { reason: stalledLoad('warmup', 'loads').reason, at: T0 }).decision;
+    assert.deepEqual([waited.action, waited.safe], ['panel', false]);
+
+    const page = readFileSync(join(root, 'resources/js/Pages/Game/Index.vue'), 'utf8');
+    assert.match(page, /const \{ reason, detail \} = stalledLoad\(loadStage, loadBar\.value\.phase\);/);
 });
 
 check('load bar (W5.3): forward only, from 0.99 the graphics preparation; junk and no change give back the very same bar', () => {

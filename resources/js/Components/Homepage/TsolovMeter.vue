@@ -74,7 +74,8 @@ const sessionDay = computed(() => {
             <div class="rounded-lg bg-black/30 px-3 py-2.5">
                 <div class="text-[11px] uppercase tracking-wider text-zinc-500">
                     <template v-if="tsolov.next">{{ tsolov.next.label }} · {{ tsolov.next.location }}</template>
-                    <template v-else>Остават</template>
+                    <template v-else-if="tsolov.rounds_left > 0">Остават</template>
+                    <template v-else>Сезон {{ tsolov.season }}</template>
                 </div>
                 <div class="font-display text-lg font-black tabular-nums text-white">
                     <template v-if="showCountdown">
@@ -82,7 +83,8 @@ const sessionDay = computed(() => {
                         <template v-else>след {{ hours }} ч. {{ minutes }} мин.</template>
                     </template>
                     <template v-else-if="sessionDay">{{ sessionDay }}</template>
-                    <template v-else>{{ tsolov.rounds_left }} кръга</template>
+                    <template v-else-if="tsolov.rounds_left > 0">{{ tsolov.rounds_left }} кръга</template>
+                    <template v-else>приключи</template>
                 </div>
             </div>
         </div>

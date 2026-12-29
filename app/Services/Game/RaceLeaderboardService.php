@@ -24,6 +24,8 @@ use Illuminate\Support\Collection;
  */
 class RaceLeaderboardService
 {
+    public function __construct(private readonly GameAccess $access) {}
+
     /**
      * Every board, hardest first (LB-7): Шампион · Пълно, Шампион · Спринт,
      * Пилот · Пълно, Пилот · Спринт, Новак · Пълно, Новак · Спринт.
@@ -99,17 +101,7 @@ class RaceLeaderboardService
         ?Carbon $since = null,
         bool $verifiedOnly = false,
     ): Collection {
-        $withGhosts = GameRaceRecord::query()
-            ->counted()
-            ->onBoard($level, $laps)
-            ->where('track_slug', $trackSlug)
-            ->whereNotNull('ghost_frames')
-            ->distinct()
-            ->pluck('user_id')
-            ->map(fn ($id): int => (int) $id)
-            ->all();
-
-        return GameRaceRecord::query()
+        $rows = GameRaceRecord::query()
             ->counted()
             ->onBoard($level, $laps)
             ->where('game_race_records.track_slug', $trackSlug)
@@ -120,15 +112,28 @@ class RaceLeaderboardService
             ->selectRaw('game_race_records.user_id, users.name, MIN(total_ms) as total_ms')
             ->orderByRaw('MIN(total_ms)')
             ->limit($limit)
-            ->get()
-            ->map(fn (GameRaceRecord $row): array => [
-                'user_id' => (int) $row->user_id,
-                // Boards show „Иван П.", never the full users.name (owner decision 23.09).
-                'name' => PublicName::short((string) $row->name),
-                'total_ms' => (int) $row->total_ms,
-                'is_you' => $viewer !== null && (int) $row->user_id === $viewer->id,
-                'has_ghost' => in_array((int) $row->user_id, $withGhosts, true),
-            ]);
+            ->get();
+
+        // For the shown rows only, as on the lap board (LeaderboardService).
+        $withGhosts = GameRaceRecord::query()
+            ->counted()
+            ->onBoard($level, $laps)
+            ->where('track_slug', $trackSlug)
+            ->whereIn('user_id', $rows->pluck('user_id'))
+            ->whereNotNull('ghost_frames')
+            ->distinct()
+            ->pluck('user_id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+
+        return $rows->map(fn (GameRaceRecord $row): array => [
+            'user_id' => (int) $row->user_id,
+            // Boards show „Иван П.", never the full users.name (owner decision 23.09).
+            'name' => PublicName::short((string) $row->name),
+            'total_ms' => (int) $row->total_ms,
+            'is_you' => $viewer !== null && (int) $row->user_id === $viewer->id,
+            'has_ghost' => in_array((int) $row->user_id, $withGhosts, true),
+        ]);
     }
 
     /**
@@ -259,6 +264,8 @@ class RaceLeaderboardService
             'sim_version' => $simVersion,
             'race_version' => $raceVersion,
             'verify_status' => 'pending',
+            // As for laps: an admin's race from before the opening.
+            'driven_locked' => $this->access->isAnnounced(),
         ]);
 
         ValidateGameRaceJob::dispatch($record->id)->afterCommit();

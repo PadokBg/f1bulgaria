@@ -65,10 +65,12 @@ return [
     |
     | A replayed, valid lap goes to verify_status 'review' when it beats the
     | official ghost file's fastBotMs (the analog autopilot at full pace) by
-    | more than fast_bot_margin_ms, or takes P1 by more than p1_margin_ms.
-    | It counts on the live boards at once; badges, the Monday wrap and the
-    | week winner wait until Йордан approves it in Filament or the hourly
+    | more than fast_bot_margin_ms, or takes P1 by more than p1_margin_ms with
+    | a time under the ghost file's Злато (tiers.gold.lapMs; a slower lead only
+    | says that the board is young). It counts on the live boards at once; its
+    | badges wait until Йордан approves it in Filament or the hourly
     | game:review-sweep approves it auto_approve_hours after it was flagged.
+    | The Monday wrap does not wait: it leaves out a lap still in review.
     | Races are not reviewed (they only record steer_class).
     |
     */

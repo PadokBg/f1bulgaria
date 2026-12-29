@@ -34,7 +34,7 @@ class PredictionResource extends JsonResource
             'race' => $this->whenLoaded('race', fn () => [
                 'id' => $this->race->id,
                 'round' => $this->race->round,
-                'name' => $this->race->name,
+                'name' => $this->race->name_bg,
             ]),
         ];
     }

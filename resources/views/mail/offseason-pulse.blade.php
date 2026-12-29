@@ -2,7 +2,7 @@
 # Пауза е — но не съвсем 📻
 
 @if ($countdown)
-До **{{ $countdown['race'] }}** остават **{{ $countdown['days'] }} дни** ({{ $countdown['when'] }}, софийско време).
+Следващият старт: **{{ $countdown['race'] }}**, {{ $countdown['when'] }} (софийско време).
 @endif
 
 @if ($news !== [])

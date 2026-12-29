@@ -47,6 +47,9 @@ class NewsletterAudience
     /**
      * Активни абонати, чийто имейл не принадлежи на подадените потребители.
      *
+     * Nor to any other account: a member who stopped the mails or is blocked
+     * is not among $users, and must not come back here as a plain subscriber.
+     *
      * @param  Collection<int, User>  $users
      * @return Collection<int, NewsletterSubscriber>
      */
@@ -58,6 +61,7 @@ class NewsletterAudience
 
         return NewsletterSubscriber::active()
             ->whereNotIn('email', $userEmails)
+            ->whereNotIn('email', User::query()->selectRaw('LOWER(email)'))
             ->get();
     }
 }

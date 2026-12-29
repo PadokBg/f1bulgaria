@@ -37,12 +37,14 @@ class GameWeekPromo
         private readonly WeekTrackResolver $weekTrack,
         private readonly LeaderboardService $laps,
         private readonly RaceLeaderboardService $races,
+        private readonly GameAccess $access,
     ) {}
 
     /**
      * The week's track: the nearest calendar race whose circuit is in the
      * game, or the off-season rotation track (see WeekTrackResolver). null
-     * when the game is off or neither applies.
+     * when the game is closed to whoever asks (GameAccess: off, or locked and
+     * the viewer is no admin; commands have no viewer) or neither applies.
      *
      * `kind` is 'race' or 'rotation'. A rotation week is `this_week` but has
      * no race (`race_id` null, `tsolov_here` false), so a placement must
@@ -69,7 +71,7 @@ class GameWeekPromo
      */
     public function current(?string $source = null): ?array
     {
-        if (! config('features.game')) {
+        if (! $this->access->isOpenToViewer()) {
             return null;
         }
 
@@ -79,7 +81,7 @@ class GameWeekPromo
             return null;
         }
 
-        $key = sprintf('game.promo.week.%s.%s.%d', $week['slug'], $week['kind'], $week['week_start']->getTimestamp());
+        $key = sprintf('game.promo.week.%s.%s.%d', $week['slug'], $week['kind'], $week['week_start']->getTimestamp()).$this->access->cacheSuffix();
 
         // Wrapped in an array: Cache::remember never serves a stored null,
         // and an empty week must not hit the database on every home view.
@@ -111,12 +113,12 @@ class GameWeekPromo
      */
     public function forTrack(?string $slug, ?string $source = null): ?array
     {
-        if (! config('features.game') || ! $this->isGameTrack($slug)) {
+        if (! $this->access->isOpenToViewer() || ! $this->isGameTrack($slug)) {
             return null;
         }
 
         /** @var string $slug */
-        $promo = Cache::remember("game.promo.track.{$slug}", now()->addMinutes(self::CACHE_MINUTES), fn (): array => [
+        $promo = Cache::remember("game.promo.track.{$slug}".$this->access->cacheSuffix(), now()->addMinutes(self::CACHE_MINUTES), fn (): array => [
             'slug' => $slug,
             'name' => $this->trackName($slug),
             'target_ms' => $this->targetMs($slug),

@@ -49,7 +49,8 @@ class StoreGameSessionRequest extends FormRequest
             'context' => ['sometimes', 'array:viewport_width,viewport_height,pixel_ratio,controls,graphics,transmission,sim_version,browser,os,render_tier,max_textures,gpu_family,visuals_v2,in_app'],
             'context.viewport_width' => ['sometimes', 'integer', 'between:1,16384'],
             'context.viewport_height' => ['sometimes', 'integer', 'between:1,16384'],
-            'context.pixel_ratio' => ['sometimes', 'decimal:0,4', 'between:0.1,10'],
+            // The shape first: decimal takes „000…1.5" of any length.
+            'context.pixel_ratio' => ['bail', 'sometimes', 'regex:/^\d{1,2}(\.\d{1,4})?$/D', 'decimal:0,4', 'between:0.1,10'],
             'context.controls' => ['sometimes', Rule::in(['buttons', 'tilt', 'keyboard'])],
             'context.graphics' => ['sometimes', Rule::in(['auto', 'low', 'medium', 'high', 'ultra'])],
             'context.transmission' => ['sometimes', Rule::in(['auto', 'manual'])],

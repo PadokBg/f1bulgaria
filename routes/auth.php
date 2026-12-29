@@ -53,8 +53,10 @@ Route::middleware('auth')->group(function () {
         ->middleware(['signed', 'throttle:6,1,verification-verify'])
         ->name('verification.verify');
 
+    // Six a day beside six a minute: one account could otherwise use up the
+    // mails of the whole day (config mail.daily_cap).
     Route::post('email/verification-notification', [EmailVerificationNotificationController::class, 'store'])
-        ->middleware('throttle:6,1,verification-send')
+        ->middleware(['throttle:6,1,verification-send', 'throttle:6,1440,verification-send-day'])
         ->name('verification.send');
 
     Route::get('confirm-password', [ConfirmablePasswordController::class, 'show'])

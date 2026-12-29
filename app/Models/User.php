@@ -47,6 +47,32 @@ class User extends Authenticatable implements FilamentUser
     ];
 
     /**
+     * The sign-in log keeps e-mail, IP address and browser, so its rows leave
+     * with the account, whichever way it is deleted. Before the account and
+     * not after: the foreign key empties user_id. By e-mail as well, because
+     * an attempt at a wrong address is logged without an account.
+     *
+     * Whoever stopped the mails or is blocked gets none without the account
+     * either: his address may also stand in the newsletter list, and there it
+     * would count again from now on (NewsletterAudience).
+     */
+    protected static function booted(): void
+    {
+        static::deleting(function (User $user): void {
+            AuthEvent::query()
+                ->where('user_id', $user->id)
+                ->orWhere('email', $user->email)
+                ->delete();
+
+            if ($user->email_opt_out_at !== null || $user->isBanned()) {
+                NewsletterSubscriber::active()
+                    ->where('email', mb_strtolower($user->email))
+                    ->update(['unsubscribed_at' => now()]);
+            }
+        });
+    }
+
+    /**
      * @return array<string, string>
      */
     protected function casts(): array

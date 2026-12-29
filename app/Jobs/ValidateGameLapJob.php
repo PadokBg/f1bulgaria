@@ -8,12 +8,14 @@ use App\Models\GameLapRecord;
 use App\Services\Badges\BadgeService;
 use App\Services\Game\NodeReplayRunner;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Преиграва записан вход през СЪЩАТА симулация като клиента (Node,
@@ -23,14 +25,15 @@ use Illuminate\Support\Facades\Log;
  * + − × / √ and dmath.js, never the engine's Math.sin/cos/tan/atan2, so
  * Chrome, Firefox, Safari and Node reach the same bits (dmath-selftest.mjs).
  * A divergence is never a few milliseconds; it is a different run.
- * Инфраструктурен проблем (няма node, счупен скрипт) дава 'error' и
- * обиколката ОСТАВА в класацията: не наказваме играч без доказателство.
+ * A failure of ours (no node, a broken script, no time) gives 'error': the lap
+ * leaves the boards, because nobody knows whether its time is true, and
+ * game:review-sweep sends it here again (GameReplayRetryService).
  *
  * A reproduced lap that looks like a bot (reviewReason()) becomes 'review'
  * instead of 'verified': on the boards at once, badges and the Monday wrap
  * only after Йордан's „Одобри“ in Filament or game:review-sweep 48 h later.
  */
-class ValidateGameLapJob implements ShouldQueue
+class ValidateGameLapJob implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable;
     use InteractsWithQueue;
@@ -44,11 +47,43 @@ class ValidateGameLapJob implements ShouldQueue
      */
     private const TOLERANCE_MS = 120;
 
+    /**
+     * The longest one replay may take. A lap needs about a second on the
+     * server, the longest trace the validator takes two; the rest is for an
+     * overloaded machine. The order must stay: this < $timeout < the overlap
+     * lock < the queue's retry_after.
+     */
+    public const REPLAY_SECONDS = 20;
+
     public int $timeout = 120;
 
-    public int $tries = 2;
+    /**
+     * One job a lap in the queue: while the first one waits (the worker may be
+     * down for hours), the hourly retry adds no second one.
+     */
+    public int $uniqueFor = 86400;
+
+    /**
+     * How often the queue may hand the job out. Waiting for the lock below
+     * counts as an attempt, so two were too few: after a worker that died in
+     * the middle the lock stays until it expires, and the player's next lap
+     * on that track ran out of attempts and stayed 'pending' for good. Twelve
+     * waits of 15 s are longer than the lock lives.
+     */
+    public int $tries = 12;
+
+    /** A job that throws gets one more try, as before. */
+    public int $maxExceptions = 2;
+
+    /** Past the timeout Node has long been stopped (REPLAY_SECONDS): not a case for a retry. */
+    public bool $failOnTimeout = true;
 
     public function __construct(public readonly int $recordId) {}
+
+    public function uniqueId(): string
+    {
+        return (string) $this->recordId;
+    }
 
     /**
      * Две едновременни валидации на един потребител+писта могат взаимно да си
@@ -67,8 +102,24 @@ class ValidateGameLapJob implements ShouldQueue
         return [
             (new WithoutOverlapping("game-lap:{$record->user_id}:{$record->track_slug}"))
                 ->releaseAfter(15)
-                ->expireAfter(180),
+                // Longer than $timeout, shorter than the queue's retry_after:
+                // the job of a dead worker finds its own lock gone.
+                ->expireAfter(150),
         ];
+    }
+
+    /**
+     * The queue gave the job up: 'error' says so, where 'pending' would promise
+     * a replay that never comes and keep the time on the boards for good.
+     */
+    public function failed(?Throwable $e): void
+    {
+        $this->markUnverified();
+
+        Log::error('game: обиколката остана без преиграване', [
+            'record' => $this->recordId,
+            'error' => $e?->getMessage(),
+        ]);
     }
 
     public function handle(NodeReplayRunner $runner): void
@@ -91,7 +142,7 @@ class ValidateGameLapJob implements ShouldQueue
         $trackFile = public_path("game-tracks/{$record->track_slug}.json");
 
         if (! file_exists($trackFile)) {
-            $record->update(['verify_status' => 'error']);
+            $this->markUnverified();
 
             return;
         }
@@ -99,10 +150,10 @@ class ValidateGameLapJob implements ShouldQueue
         $result = $runner->run('scripts/game/validate-lap.mjs', [
             'trackFile' => $trackFile,
             'trace' => $record->input_trace,
-        ], $record->id);
+        ], $record->id, self::REPLAY_SECONDS);
 
         if ($result === null) {
-            $record->update(['verify_status' => 'error']);
+            $this->markUnverified();
 
             return;
         }
@@ -208,7 +259,7 @@ class ValidateGameLapJob implements ShouldQueue
             // да е раздала значки). Провал тук не проваля валидацията.
             try {
                 app(BadgeService::class)->evaluateForGameLap($record->refresh());
-            } catch (\Throwable $e) {
+            } catch (Throwable $e) {
                 Log::warning('game: значките след валидация гръмнаха', [
                     'record' => $record->id,
                     'error' => $e->getMessage(),
@@ -237,16 +288,36 @@ class ValidateGameLapJob implements ShouldQueue
     }
 
     /**
-     * A lap the replay rejects counted while it was pending, so it may have
-     * held the track record against a slower lap verified in the meantime
-     * (seconds normally, days when the worker was down): the lap that holds
-     * the record now gets its badge. A failure here leaves the verdict alone.
+     * Nobody could replay the lap: off the boards until somebody has. The
+     * verdict of an earlier run stays (the queue may hand a job out twice).
+     */
+    private function markUnverified(): void
+    {
+        $record = GameLapRecord::query()
+            ->whereKey($this->recordId)
+            ->where('verify_status', 'pending')
+            ->first(['id', 'track_slug']);
+
+        if ($record === null) {
+            return;
+        }
+
+        $record->update(['verify_status' => 'error']);
+        $this->settleTrackRecord($record);
+    }
+
+    /**
+     * A lap that leaves the boards here (rejected, or never replayed) counted
+     * while it was pending, so it may have held the track record against a
+     * slower lap verified in the meantime (seconds normally, days when the
+     * worker was down): the lap that holds the record now gets its badge. A
+     * failure here leaves the verdict alone.
      */
     private function settleTrackRecord(GameLapRecord $record): void
     {
         try {
             app(BadgeService::class)->awardTrackRecordHolders($record->track_slug);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::warning('game: рекордът след отхвърлено преиграване гръмна', [
                 'record' => $record->id,
                 'error' => $e->getMessage(),
@@ -265,16 +336,25 @@ class ValidateGameLapJob implements ShouldQueue
      *    analog autopilot at full pace, written by build-ghosts) by more
      *    than the margin. Skipped while the ghost has no fastBotMs.
      *  - p1_margin: faster than every other player's best on the track by
-     *    more than the margin. Skipped on a board with nobody else on it.
+     *    more than the margin. Skipped on a board with nobody else on it, and
+     *    for a lap that is not faster than the ghost file's Злато: on a board
+     *    with a few slow times any good driver leads by seconds.
      *
      * Review is not a penalty: the lap counts on the boards at once.
      */
     private function reviewReason(GameLapRecord $record, int $lapMs): ?string
     {
-        $fastBotMs = $this->fastBotMs($record->track_slug);
+        $ghost = $this->officialGhost($record->track_slug);
+        $fastBotMs = self::positiveMs($ghost['fastBotMs'] ?? null);
 
         if ($fastBotMs !== null && $lapMs < $fastBotMs - (int) config('game.review.fast_bot_margin_ms', 1000)) {
             return 'fast_bot';
+        }
+
+        $goldMs = self::positiveMs($ghost['tiers']['gold']['lapMs'] ?? null);
+
+        if ($goldMs !== null && $lapMs >= $goldMs) {
+            return null;
         }
 
         $othersBest = GameLapRecord::query()
@@ -291,32 +371,30 @@ class ValidateGameLapJob implements ShouldQueue
     }
 
     /**
-     * fastBotMs from public/game-ghosts/{slug}.json (C3), only from a ghost
-     * built for this SIM_VERSION: another simulation's bot is no measure.
+     * public/game-ghosts/{slug}.json (C3), only a ghost built for this
+     * SIM_VERSION: the times of another simulation are no measure. [] without one.
+     *
+     * @return array<array-key, mixed>
      */
-    private function fastBotMs(string $trackSlug): ?int
+    private function officialGhost(string $trackSlug): array
     {
         $path = public_path("game-ghosts/{$trackSlug}.json");
 
         if (! is_file($path)) {
-            return null;
+            return [];
         }
 
         try {
             $ghost = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
-            return null;
+            return [];
         }
 
-        if (
-            ! is_array($ghost)
-            || (int) ($ghost['v'] ?? 0) !== (int) config('game.sim_version', 3)
-            || ! is_numeric($ghost['fastBotMs'] ?? null)
-            || (int) $ghost['fastBotMs'] <= 0
-        ) {
-            return null;
-        }
+        return is_array($ghost) && (int) ($ghost['v'] ?? 0) === (int) config('game.sim_version', 3) ? $ghost : [];
+    }
 
-        return (int) $ghost['fastBotMs'];
+    private static function positiveMs(mixed $value): ?int
+    {
+        return is_numeric($value) && (int) $value > 0 ? (int) $value : null;
     }
 }

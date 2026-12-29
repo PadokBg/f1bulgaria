@@ -137,6 +137,8 @@ it('разпознава вградения браузър по идентифи
     'Telegram Android' => ['Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Mobile Safari/537.36 Telegram-Android/11.9.0 (Samsung SM-A155M; Android 14; SDK 34; AVERAGE)', 'telegram'],
     'Viber' => ['Mozilla/5.0 (Linux; Android 13; SM-A536B Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/125.0.6422.165 Mobile Safari/537.36 Viber/22.8.0.0', 'viber'],
     'TikTok' => ['Mozilla/5.0 (Linux; Android 14; SM-A546B Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/125.0.6422.147 Mobile Safari/537.36 trill_350304 JsSdk/1.0 NetType/WIFI AppName/musical_ly app_version/35.3.4 BytedanceWebview/d8a21c6', 'tiktok'],
+    'LinkedIn iOS' => ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [LinkedInApp]/9.31.6', 'linkedin'],
+    'друго приложение Android' => ['Mozilla/5.0 (Linux; Android 16; Pixel 10 Build/BP4A.251205.006; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.7499.92 Mobile Safari/537.36', 'webview'],
     'обикновен Chrome' => [ATTRIBUTION_TEST_CHROME_UA, 'none'],
     'Safari на iPhone' => ['Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1', 'none'],
 ]);
@@ -160,5 +162,5 @@ it('не брои прегледа на линка от Telegram, но брои 
 it('разпознава вградения браузър и без HTTP заявка', function () {
     expect(InAppBrowser::detect(null))->toBe(InAppBrowser::NONE)
         ->and(InAppBrowser::detect(''))->toBe(InAppBrowser::NONE)
-        ->and(InAppBrowser::values())->toBe(['instagram', 'messenger', 'facebook', 'telegram', 'viber', 'tiktok', 'none']);
+        ->and(InAppBrowser::values())->toBe(['instagram', 'messenger', 'facebook', 'telegram', 'viber', 'tiktok', 'linkedin', 'webview', 'none']);
 });

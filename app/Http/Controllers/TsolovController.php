@@ -95,19 +95,14 @@ class TsolovController extends Controller
     }
 
     /**
-     * @return array{season_stats:array<string, mixed>, standings:array<int, array<string, mixed>>, standings_note:string}|null
+     * @return array{season:int, season_stats:array<string, mixed>, standings:array<int, array<string, mixed>>, standings_note:string}|null
      */
     private function liveSeason(): ?array
     {
         // The newest season in which he has a place in the standings, not the
         // current one: from 1 January f2:sync asks for the new year, and an
         // empty new season would put the old numbers of the file on the page.
-        $season = F2Season::query()
-            ->whereHas('drivers', fn ($query) => $query
-                ->where('slug', self::TSOLOV_SLUG)
-                ->whereNotNull('position'))
-            ->orderByDesc('year')
-            ->first();
+        $season = F2Season::lastRanking(self::TSOLOV_SLUG);
 
         if ($season === null) {
             return null;
@@ -145,6 +140,7 @@ class TsolovController extends Controller
             ->count();
 
         return [
+            'season' => $season->year,
             'season_stats' => [
                 'wins' => $this->wins($tsolov),
                 'points' => (float) $tsolov->points,

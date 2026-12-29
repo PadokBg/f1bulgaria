@@ -2,7 +2,7 @@
 
 namespace App\Providers;
 
-use App\Listeners\AuthEventSubscriber;
+use App\Services\Game\GameRateLimits;
 use App\Services\News\Llm\AnthropicClient;
 use App\Services\News\Llm\FallbackLlmClient;
 use App\Services\News\Llm\LlmClient;
@@ -13,7 +13,6 @@ use App\Support\SiteVite;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Foundation\Vite as FoundationVite;
 use Illuminate\Http\Resources\Json\JsonResource;
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Vite;
@@ -113,8 +112,8 @@ class AppServiceProvider extends ServiceProvider
         // Без "data" обвивка — ресурсите се подават директно като Inertia props.
         JsonResource::withoutWrapping();
 
-        // Одит лог на автентикацията (регистрации, влизания, изходи, неуспешни опити).
-        Event::subscribe(AuthEventSubscriber::class);
+        // The game's limits: guests behind one address are many people.
+        GameRateLimits::register();
 
         // Глобален Reply-To на всяко изходящо писмо, включително Breeze
         // нотификациите (нулиране на парола) — те не минават през Mailable

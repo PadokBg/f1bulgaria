@@ -24,12 +24,19 @@ class GameSessionTelemetry
             return $user->gameSessions()->create($attributes);
         }
 
+        // The client may send null for a value it could not read (GPU
+        // family, render tier); an unknown value is not stored as noise.
+        $context = array_filter($data['context'] ?? [], fn (mixed $value): bool => $value !== null);
+
+        // As in normalize(): the rule lets the number through as text too.
+        if (isset($context['pixel_ratio'])) {
+            $context['pixel_ratio'] = round((float) $context['pixel_ratio'], 3);
+        }
+
         return $user->gameSessions()->firstOrCreate(['client_id' => $data['client_id']], [
             ...$attributes,
             'status' => 'active',
-            // The client may send null for a value it could not read (GPU
-            // family, render tier); an unknown value is not stored as noise.
-            'context' => array_filter($data['context'] ?? [], fn (mixed $value): bool => $value !== null),
+            'context' => $context,
             'last_seen_at' => now(),
         ]);
     }

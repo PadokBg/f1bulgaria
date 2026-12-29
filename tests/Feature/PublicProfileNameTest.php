@@ -27,3 +27,15 @@ it('keeps the full name on the member\'s own profile settings', function () {
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page->where('auth.user.name', 'Иван Петров'));
 });
+
+it('puts the short name in the tab and on the share card, never the full one', function () {
+    $user = User::factory()->create(['name' => 'Иван Петров']);
+
+    $html = $this->get(route('profiles.show', $user))
+        ->assertInertia(fn (Assert $page) => $page->where('seoTitle', 'Иван П. — Падок'))
+        ->getContent();
+
+    expect($html)->toContain('<title>Иван П. — Падок</title>')
+        ->toContain('property="og:title" content="Иван П."')
+        ->not->toContain('Петров');
+});

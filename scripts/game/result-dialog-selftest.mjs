@@ -19,11 +19,14 @@
  * - the tabs: aria-controls, one panel named by the open tab, ← and →;
  * - the hotlap switch: only where the page offers it, through its setHotlap,
  *   with the pause sheet's copy;
- * - the first focus stays on the next lap.
+ * - the first focus stays on the next lap;
+ * - what waits for the sign-in: this time, a faster one, or none, and the
+ *   buttons promise no more; the way in once the session has ended.
  *
  * And what the page itself writes, cut from Index.vue (page-rebuild-selftest's
  * method) and run with the real formatters: the result's target line, who
- * leads with what, the podium's gaps, the race tower, the ghost's name.
+ * leads with what, whose lap is the first place, the pre-start's focus, the
+ * podium's gaps, the race tower, the ghost's name.
  *
  *   node scripts/game/result-dialog-selftest.mjs [another Index.vue]
  *
@@ -136,7 +139,7 @@ try {
         GameIcon: { name: 'GameIcon', props: ['name'], render() { return h('svg', { icon: this.name }); } },
         GamePredictionLine,
         guestPreview: ref(user === null && valid ? { rank: 2, ranked_users: 9, gap_ms: 812, purple_lap: false } : null),
-        guestSaveKept: ref(true),
+        guestSaveKept: ref(81858),
         hotlapAvailable: ref(hotlap),
         invalidReason: ref('Срязан завой.'),
         isFirstPlace: ref(false),
@@ -161,6 +164,7 @@ try {
         resultFirstOnThinBoard: ref(false),
         resultGuestLead: ref(user === null && valid),
         resultMeta: ref(user !== null && valid ? { rank: 4, personal_best: true, purple_lap: false } : null),
+        resultRank: ref(user !== null && valid ? 4 : null),
         resultSectorStates: ref(['green', 'yellow', 'none']),
         resultShareLead: ref(user !== null && valid),
         resultTab: ref('times'),
@@ -175,6 +179,7 @@ try {
         setHotlap: call('setHotlap'),
         settings: ref({ hotlap: on }),
         shareRivalId: ref(null),
+        signedOut: ref(false),
         startReplay: async () => {},
         submitError: ref(null),
         submitting: ref(false),
@@ -671,6 +676,62 @@ try {
         assert.doesNotMatch(withoutComments(dialogSource), /\bautofocus\b/i);
     });
 
+    await check('a guest reads which time waits for him: this one, his faster one, or none; the red button promises no more', () => {
+        const shown = (kept) => {
+            const { scroll, footer } = mount({ ...pageOf({ user: null }), guestSaveKept: ref(kept) });
+            return { text: textOf(scroll), button: nameOf(elementsOf(footer)[0]) };
+        };
+        const promise = 'Регистрирай се и те връщаме тук — времето влиза в класацията само. Пазим го 24 часа.';
+        const faster = 'Тук пазим по-бързото ти време на тази писта: 1:20.000. Регистрирай се и то влиза в класацията само.';
+        const none = 'Влез, за да записваш времената си в класацията.';
+        for (const [kept, says, button] of [[81858, promise, 'Регистрирай се и запази времето'], [80000, faster, 'Регистрирай се и запази времето'], [null, none, 'Регистрирай се']]) {
+            const { text, button: lead } = shown(kept);
+            assert.deepEqual([promise, faster, none].filter((line) => text.includes(line)), [says]);
+            assert.equal(lead, button);
+        }
+    });
+
+    await check('a player whose session has ended gets the way in beside the page\'s words; any other failure has none', () => {
+        const words = 'Времето още не е записано, но го пазим тук.';
+        for (const ended of [true, false]) {
+            const { scroll } = mount({ ...pageOf(), submitError: ref(words), signedOut: ref(ended) });
+            const [alert] = findAll(scroll, (element) => element.props.role === 'alert');
+            assert.ok(textOf(alert).includes(words));
+            assert.deepEqual(findAll(alert, (element) => element.type === 'a').map((link) => [nameOf(link), link.props.href]), ended ? [['Вход', '/game/save-lap']] : []);
+        }
+        assert.equal(findAll(mount({ ...pageOf(), signedOut: ref(true) }).scroll, (element) => element.props.href === '/game/save-lap').length, 0, 'nothing to say, no link');
+    });
+
+    await check('the cup and the № on the picture belong to a best lap: a slower lap of the leader has neither', () => {
+        const of = (resultMeta) => Object.values(pageCode(['resultRank', 'isFirstPlace'], { resultMeta: ref(resultMeta) })).map((value) => value.value);
+        assert.deepEqual(of({ rank: 1, personal_best: true }), [1, true]);
+        assert.deepEqual(of({ rank: 1, personal_best: false }), [null, false]);
+        assert.deepEqual(of({ rank: 2, personal_best: true }), [2, false]);
+        assert.deepEqual(of(null), [null, false], 'before the server has answered');
+        assert.match(dialogSource, /:rank="resultRank"/);
+        assert.match(dialogSource, /v-if="isFirstPlace && !resultFirstOnThinBoard"/);
+    });
+
+    await check('the pre-start: once the track has loaded the focus goes from „Отказ“ to „Карай“, unless the player has moved it', async () => {
+        const focusAfter = async ({ isLoading = false, dialog = 'prestart', at = 'cancel' } = {}) => {
+            const document = { activeElement: null };
+            const element = (name) => ({ name, focus() { document.activeElement = this; } });
+            const [cancel, cta, sound] = ['cancel', 'cta', 'sound'].map(element);
+            document.activeElement = { cancel, sound }[at];
+            const { focusReadyStart } = pageCode(['focusDialog', 'focusReadyStart'], {
+                activeDialog: ref(dialog), document, loading: ref(isLoading), nextTick, dialogElement: () => null, podiumCta: ref(null), resultCta: ref(null),
+                preStartCancel: shallowRef(cancel), preStartCta: shallowRef(cta),
+            });
+            await focusReadyStart(isLoading);
+            return document.activeElement.name;
+        };
+        assert.equal(await focusAfter(), 'cta');
+        assert.equal(await focusAfter({ at: 'sound' }), 'sound', 'he is on another control');
+        assert.equal(await focusAfter({ isLoading: true }), 'cancel', 'the next load begins');
+        assert.equal(await focusAfter({ dialog: null }), 'cancel', 'the pre-start is closed');
+        assert.match(pageSource, /\bwatch\(loading, focusReadyStart\);/);
+    });
+
     await check('the line comes from the page: a lazy part must not import what the page chunk holds', () => {
         const script = withoutComments(dialogSource.match(/<script setup>([\s\S]*?)<\/script>/)[1]);
         assert.doesNotMatch(script, /from ['"]@\/Components\/Game\/GamePredictionLine\.vue['"]/);
@@ -685,19 +746,19 @@ try {
         { position: 3, name: 'Петров', isPlayer: false, finished: false, lapsDown: 1, totalMs: null, gapMs: null, penalties: 0, bestLapMs: null, fastestLap: false },
     ];
     const WON = CLASSIFICATION.map((row) => ({ ...row, isPlayer: row.position === 1 }));
-    const raceOf = (classification) => ({
-        position: classification.find((row) => row.isPlayer).position, totalMs: 339_749, raceMs: 329_749, penalties: 2, trackLimits: 1, contactFaults: 1, level: 'novak', laps: 1, final: true,
+    const raceOf = (classification, laps = 3) => ({
+        position: classification.find((row) => row.isPlayer).position, totalMs: 339_749, raceMs: 329_749, penalties: 2, trackLimits: 1, contactFaults: 1, level: 'novak', laps, final: true,
         standings: classification.map(({ name, isPlayer }) => ({ name, isPlayer })), rival: { name: 'Иван П.', deltaMs: -1234 }, classification,
     });
     const raceLines = (classification) => pageCode(['formatMs', 'classificationTime', 'podiumGapLine'], { raceResult: ref(raceOf(classification)) });
     /** The page's provide with a race's end up. */
-    const podiumOf = (classification, user = PLAYER) => {
+    const podiumOf = (classification, user = PLAYER, laps = 3) => {
         const { classificationTime, podiumGapLine } = raceLines(classification);
         return {
-            ...pageOf({ user }), activeDialog: ref('podium'), classificationTime, feedbackSaved: ref(false), hasPlayed: ref(true), newRace: call('newRace'),
-            podiumCta: shallowRef(null), podiumDialog: shallowRef(null), podiumGapLine, RACE_PENALTY_SECONDS: 5, raceBoardLabel: () => 'Новак · Спринт',
-            raceChoice: ref({ level: 'novak', laps: 1 }), raceGuestLead: ref(user === null), raceHasTrace: ref(true), raceMeta: ref(null), raceResult: ref(raceOf(classification)),
-            raceShareLead: ref(true), raceSubmitError: ref(null), raceSubmitting: ref(false), raceTotalLaps: ref(1), RIVAL_COUNT: 5, shareRaceRivalId: ref(null),
+            ...pageOf({ user }), activeDialog: ref('podium'), classificationTime, feedbackSaved: ref(false), guestSaveKept: ref(339_749), hasPlayed: ref(true), newRace: call('newRace'),
+            podiumCta: shallowRef(null), podiumDialog: shallowRef(null), podiumGapLine, RACE_PENALTY_SECONDS: 5, raceBoardLabel: () => 'Новак, 3 обиколки',
+            raceChoice: ref({ level: 'novak', laps }), raceGuestLead: ref(user === null), raceHasTrace: ref(true), raceMeta: ref(null), raceResult: ref(raceOf(classification, laps)),
+            raceShareLead: ref(true), raceSubmitError: ref(null), raceSubmitting: ref(false), raceTotalLaps: ref(laps), RIVAL_COUNT: 5, shareRaceRivalId: ref(null),
         };
     };
 
@@ -751,6 +812,19 @@ try {
             assert.equal(footerBox(shown.footer, { layer, analysis: false }).rows, rows, label);
             assert.equal(linksAndButtonsIn(shown.scroll).filter((element) => nameOf(element) === feedback).length, user !== null && mobile ? 1 : 0, `${label}: the feedback ends the body on a phone`);
         }
+
+        // A sprint ends on the lap from the grid, which the game does not keep: nothing to show again, so no button that does nothing.
+        const sprint = mount(podiumOf(CLASSIFICATION, PLAYER, 1), Podium);
+        assert.deepEqual(linksAndButtonsIn(sprint.footer).map(nameOf).filter((name) => name !== feedback), ['Ново състезание', 'Смени пистата']);
+
+        // What waits, and the way in, as on the result.
+        const guest = (kept) => mount({ ...podiumOf(CLASSIFICATION, null), guestSaveKept: ref(kept) }, Podium);
+        assert.ok(textOf(guest(339_749).scroll).includes('Регистрирай се и те връщаме тук — времето влиза в класацията само. Пазим го 24 часа.'));
+        assert.ok(textOf(guest(330_000).scroll).includes('Тук пазим по-бързото ти състезание на тази писта: 5:30.000. Регистрирай се и то влиза в класацията само.'));
+        assert.doesNotMatch(textOf(guest(null).scroll), /Пазим|Регистрирай се/);
+        assert.equal(nameOf(linksAndButtonsIn(guest(null).footer)[0]), 'Регистрирай се', 'nothing is kept, so nothing is promised');
+        const [alert] = findAll(mount({ ...podiumOf(CLASSIFICATION), raceSubmitError: ref('Вече не си вписан.'), signedOut: ref(true) }, Podium).scroll, (element) => element.props.role === 'alert');
+        assert.deepEqual(findAll(alert, (element) => element.type === 'a').map((link) => link.props.href), ['/game/save-lap']);
 
         const [cup] = findAll(mount(podiumOf(WON), Podium).scroll, (element) => element.type === 'span' && textOf(element) === '🏆');
         assert.equal(cup.props['aria-hidden'], 'true');

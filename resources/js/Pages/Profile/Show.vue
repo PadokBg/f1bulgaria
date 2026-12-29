@@ -43,7 +43,7 @@ const formatLap = (ms) => {
 
                     <dl class="mt-4 space-y-1 text-sm text-zinc-400">
                         <div v-if="profile.favorite_driver">
-                            <dt class="inline font-medium text-zinc-300">Любим пилот:</dt>
+                            <dt class="mr-1 inline font-medium text-zinc-300">Любим пилот:</dt>
                             <Link
                                 v-if="canOpenDriver && profile.favorite_driver.slug"
                                 :href="route('drivers.show', profile.favorite_driver.slug)"
@@ -54,7 +54,7 @@ const formatLap = (ms) => {
                             <span v-else>{{ profile.favorite_driver.full_name }}</span>
                         </div>
                         <div v-if="profile.favorite_constructor">
-                            <dt class="inline font-medium text-zinc-300">Любим отбор:</dt>
+                            <dt class="mr-1 inline font-medium text-zinc-300">Любим отбор:</dt>
                             <Link
                                 v-if="canOpenTeam && profile.favorite_constructor.slug"
                                 :href="route('teams.show', profile.favorite_constructor.slug)"

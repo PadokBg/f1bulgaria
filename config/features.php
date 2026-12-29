@@ -38,7 +38,17 @@ return [
     'race_result_mail' => env('FEATURE_RACE_RESULT_MAIL', false),
     'this_day' => env('FEATURE_THIS_DAY', false),
     'quiz' => env('FEATURE_QUIZ', false),
-    'game' => env('FEATURE_GAME', false),
+
+    // Cast here, once for everybody who reads it: a word like „off“ or „no“ is
+    // a non-empty string and would open the locked game to all.
+    'game' => filter_var(env('FEATURE_GAME', false), FILTER_VALIDATE_BOOLEAN),
+
+    // „Заключена, но обявена“: при FEATURE_GAME=false и момент тук
+    // (2027-01-11T10:30, софийско време) в играта влизат само админите, а на
+    // /game всички други виждат страница с обратно броене. Моментът не отваря
+    // нищо сам — отваря FEATURE_GAME=true. Празно → изключената игра е 404,
+    // както всяка друга функция. Виж App\Services\Game\GameAccess.
+    'game_opens_at' => env('FEATURE_GAME_OPENS_AT'),
 
     // Камерата от кокпита в играта (с живия волан). Изключена → виждат я само
     // админите, за да се пробва на прод; включена → всички.

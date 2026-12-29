@@ -112,6 +112,15 @@ it('отхвърля повече от 50 отговора', function () {
         ->assertSessionHasErrors('answers');
 });
 
+it('отказва куп елементи, преди валидаторът да ги е разгънал', function () {
+    // Open to guests: 20,000 zeros (39 KB) held a PHP process for seven seconds.
+    foreach ([array_fill(0, 5000, 0), [['id' => 1, 'choice' => array_fill(0, 5000, 0)]]] as $answers) {
+        $this->postJson(route('quiz.score'), ['answers' => $answers])
+            ->assertUnprocessable()
+            ->assertJsonMissingPath('errors');
+    }
+});
+
 it('изисква поне един отговор', function () {
     $this->from(route('quiz'))
         ->post(route('quiz.score'), ['answers' => []])

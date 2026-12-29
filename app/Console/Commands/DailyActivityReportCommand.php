@@ -7,11 +7,13 @@ namespace App\Console\Commands;
 use App\Mail\DailyActivityMail;
 use App\Models\AuthEvent;
 use App\Models\GameLapRecord;
+use App\Models\GameRaceRecord;
 use App\Models\NewsletterSend;
 use App\Models\Race;
 use App\Models\RaceDataRecap;
 use App\Models\Season;
 use App\Models\User;
+use App\Services\Game\GameAccess;
 use App\Services\Game\GameFunnel;
 use App\Services\Newsletter\NewsletterAudience;
 use App\Services\Ops\QueueHealthInspector;
@@ -106,6 +108,10 @@ class DailyActivityReportCommand extends Command
             'new_emails' => $events->where('type', AuthEvent::TYPE_REGISTERED)
                 ->pluck('email')->filter()->values()->all(),
             'game' => $this->gameLine($gameFunnel, $from, $to),
+            'game_notes' => array_values(array_filter([
+                $this->weekResultsNote(),
+                $this->failedReplaysNote($from, $to),
+            ])),
             'health' => $this->health($from, $to, $audience, $locks, $queue),
         ];
 
@@ -464,6 +470,22 @@ class DailyActivityReportCommand extends Command
         ];
     }
 
+    /** Locked until an announced opening is a plan, not a fault: the line says until when. */
+    private function closedGameLine(): string
+    {
+        $opensAt = app(GameAccess::class)->opensAt();
+
+        if ($opensAt === null) {
+            return 'Играта е изключена (FEATURE_GAME).';
+        }
+
+        $moment = $opensAt->setTimezone(GameAccess::TIMEZONE)->format('d.m, H:i').' ч.';
+
+        return $opensAt->isFuture()
+            ? "Играта е заключена до {$moment}"
+            : "Играта още е заключена, а трябваше да отвори на {$moment} Отваря я FEATURE_GAME.";
+    }
+
     /** How many uncovered races the game-tracks line names before it only counts. */
     private const UNCOVERED_RACES_SHOWN = 5;
 
@@ -490,7 +512,7 @@ class DailyActivityReportCommand extends Command
                 'uncovered' => [],
                 'uncovered_count' => 0,
                 'problems' => [],
-                'line' => 'Играта е изключена (FEATURE_GAME).',
+                'line' => $this->closedGameLine(),
             ];
         }
 
@@ -634,6 +656,46 @@ class DailyActivityReportCommand extends Command
     }
 
     /**
+     * Sunday evening is the last chance to decide: game:weekly-channel posts
+     * the week's results on Monday at 10:00, verified laps only.
+     */
+    private function weekResultsNote(): ?string
+    {
+        if (! config('features.game')
+            || ! CarbonImmutable::now('Europe/Sofia')->isSunday()
+            || ! GameLapRecord::query()->inReview()->exists()) {
+            return null;
+        }
+
+        return 'Утре в 10:00 ч. резултатите от седмицата отиват в канала без обиколките, които още чакат в „Обиколки за преглед“.';
+    }
+
+    /**
+     * Runs whose replay failed on our side and has not succeeded since
+     * (verify_status 'error'), by the day of the last try: game:review-sweep
+     * tries again every hour for two weeks, and until then they count nowhere.
+     * Said while the game is locked as well: the admins' own runs are the
+     * first to show that the replay does not work on this server.
+     */
+    private function failedReplaysNote(CarbonImmutable $from, CarbonImmutable $to): ?string
+    {
+        $laps = GameLapRecord::query()->where('verify_status', 'error')->whereBetween('updated_at', [$from, $to])->count();
+        $races = GameRaceRecord::query()->where('verify_status', 'error')->whereBetween('updated_at', [$from, $to])->count();
+
+        if ($laps + $races === 0) {
+            return null;
+        }
+
+        $kinds = implode(', ', array_filter([
+            $laps > 0 ? $this->plural($laps, 'обиколка', 'обиколки') : null,
+            $races > 0 ? $this->plural($races, 'състезание', 'състезания') : null,
+        ]));
+
+        return "Днес сървърът не успя да преиграе {$this->plural($laps + $races, 'каране', 'карания')} ({$kinds}). "
+            .'Не се броят в класацията, докато не успее; опитва пак всеки час, до две седмици.';
+    }
+
+    /**
      * Български етикет на вълната. Динамичните типове (куиз по седмица,
      * еднократен анонс) се разпознават по представка — иначе отчетът показва
      * голия slug, което пак е по-добре от премълчана вълна.
@@ -712,6 +774,10 @@ class DailyActivityReportCommand extends Command
             ['Общо потребители', $stats['total_users']],
             ['Игра', $stats['game'] ?? 'изключена'],
         ]);
+
+        foreach ($stats['game_notes'] as $note) {
+            $this->line($note);
+        }
 
         $health = $stats['health'];
 

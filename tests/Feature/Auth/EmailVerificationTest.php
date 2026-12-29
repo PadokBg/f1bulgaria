@@ -3,7 +3,10 @@
 use App\Models\User;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\URL;
+use Symfony\Component\Mailer\Exception\TransportException;
 
 test('email verification screen can be rendered', function () {
     $user = User::factory()->unverified()->create();
@@ -43,4 +46,18 @@ test('email is not verified with invalid hash', function () {
     $this->actingAs($user)->get($verificationUrl);
 
     expect($user->fresh()->hasVerifiedEmail())->toBeFalse();
+});
+
+test('a refused verification mail is answered with a sentence instead of an error page, and logged once', function () {
+    Exceptions::fake();
+    Notification::shouldReceive('send')->once()->andThrow(new TransportException('You have reached your daily email sending quota.'));
+
+    $this->actingAs(User::factory()->unverified()->create())
+        ->from('/verify-email')
+        ->post('/email/verification-notification')
+        ->assertRedirect('/verify-email')
+        ->assertSessionHasErrors(['email' => 'В момента не можем да изпратим имейл. Опитай пак по-късно.'])
+        ->assertSessionMissing('status');
+
+    Exceptions::assertReportedCount(1);
 });

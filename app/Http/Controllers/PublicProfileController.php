@@ -10,12 +10,14 @@ use App\Models\Driver;
 use App\Models\Season;
 use App\Models\User;
 use App\Services\Badges\BadgeService;
+use App\Services\Game\GameAccess;
 use App\Services\Game\LeaderboardService as GameLeaderboardService;
 use App\Services\Predictions\LeaderboardService;
 use App\Services\Predictions\PredictionLockService;
 use App\Services\Quiz\QuizProgressService;
 use App\Services\Races\RaceNameLocalizer;
 use App\Support\DriverName;
+use App\Support\Seo;
 use Illuminate\Support\Carbon;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -27,6 +29,7 @@ class PublicProfileController extends Controller
         LeaderboardService $leaderboard,
         QuizProgressService $quiz,
         GameLeaderboardService $game,
+        GameAccess $gameAccess,
     ): Response {
         $season = Season::current();
 
@@ -35,6 +38,9 @@ class PublicProfileController extends Controller
             : ['points' => 0, 'predictions' => 0, 'best' => 0, 'average' => 0.0];
 
         $user->loadMissing(['favoriteDriver.constructor', 'favoriteConstructor', 'badges']);
+
+        // The short name, like the page itself: the title also goes to the share card.
+        app(Seo::class)->title($user->publicName());
 
         return Inertia::render('Profile/Show', [
             'profile' => [
@@ -52,13 +58,13 @@ class PublicProfileController extends Controller
                     : null,
                 // Всички значки, не само спечелените: заключените показват какво
                 // има да се гони. Празният списък иначе не казва нищо.
-                'badges' => $this->badges($user),
+                'badges' => $this->badges($user, $gameAccess->isOpenToViewer()),
             ],
             'stats' => $stats,
             'streak' => $season !== null ? $this->streak($user, $season) : 0,
             'predictionHistory' => $this->predictionHistory($user),
             'quiz' => $quiz->statsFor($user),
-            'game' => config('features.game') ? $game->profileStats($user) : null,
+            'game' => $gameAccess->isOpenToViewer() ? $game->profileStats($user) : null,
             'season' => $season?->year,
         ]);
     }
@@ -125,15 +131,15 @@ class PublicProfileController extends Controller
      *
      * @return array<int, array<string, mixed>>
      */
-    private function badges(User $user): array
+    private function badges(User $user, bool $showGame): array
     {
         $earned = $user->badges->keyBy('slug');
 
         return collect(BadgeService::DEFINITIONS)
             // Значките на играта се показват само при включен модул:
             // иначе профилът рекламира заключени награди за невидима функция.
-            ->filter(fn (array $definition, string $slug) => config('features.game')
-                || ! str_starts_with($slug, 'game-'))
+            ->filter(fn (array $definition, string $slug) => $showGame
+                || ! BadgeService::isGameBadge($slug))
             ->map(fn (array $definition, string $slug) => [
                 'slug' => $slug,
                 'name' => $definition['name'],

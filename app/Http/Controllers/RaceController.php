@@ -57,6 +57,7 @@ class RaceController extends Controller
         RaceClassificationProvider $classifications,
         CircuitStatsService $circuits,
         GameWeekPromo $gamePromo,
+        RaceNameLocalizer $names,
     ): Response {
         $race->load([
             'sessions',
@@ -98,6 +99,7 @@ class RaceController extends Controller
 
         return Inertia::render('Races/Show', [
             'race' => new RaceResource($race),
+            'place' => $names->place($race),
             'locked' => $isLocked,
             'lockDeadline' => $lock->lockDeadline($race)
                 ?->setTimezone('Europe/Sofia')->format('d.m.Y H:i'),

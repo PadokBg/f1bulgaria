@@ -19,7 +19,7 @@ class F2DriversController extends Controller
 {
     public function index(): Response
     {
-        $season = F2Season::current();
+        $season = F2Season::currentWith('drivers');
 
         $drivers = $season
             ? $season->drivers()->with('team')

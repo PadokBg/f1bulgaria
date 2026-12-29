@@ -107,6 +107,12 @@ class BadgeService
 
     private const POLE_MASTER_THRESHOLD = 5;
 
+    /** The game's badges stay hidden while the game is closed to the visitor (GameAccess). */
+    public static function isGameBadge(string $slug): bool
+    {
+        return str_starts_with($slug, 'game-');
+    }
+
     /**
      * Upserts DEFINITIONS into the badges table by slug.
      *
@@ -247,6 +253,9 @@ class BadgeService
             $user === null
             || $record->sim_version !== (int) config('game.sim_version', 3)
             || $record->verify_status !== 'verified'
+            // An admin's lap from before the opening earns nothing: badges are
+            // public on the profile and never revoked.
+            || $record->driven_locked
         ) {
             return 0;
         }
@@ -269,6 +278,7 @@ class BadgeService
         $tracksPlayed = GameLapRecord::query()
             ->counted()
             ->notInReview()
+            ->where('driven_locked', false)
             ->where('user_id', $user->id)
             ->distinct()
             ->count('track_slug');
@@ -318,6 +328,7 @@ class BadgeService
             ->where('track_slug', $trackSlug)
             ->where('lap_ms', $recordMs)
             ->where('verify_status', 'verified')
+            ->where('driven_locked', false)
             ->with('user')
             ->get(['id', 'user_id']);
 
@@ -333,8 +344,12 @@ class BadgeService
     /** The track's record on the boards (counted(): review and pending included). */
     private function trackRecordMs(string $trackSlug): ?int
     {
+        // While the game is locked counted() lets the admins' locked laps in.
+        // They hold no record here: a player's lap leaving review in those
+        // days gets this one look at its badge.
         $best = GameLapRecord::query()
             ->counted()
+            ->where('driven_locked', false)
             ->where('track_slug', $trackSlug)
             ->min('lap_ms');
 

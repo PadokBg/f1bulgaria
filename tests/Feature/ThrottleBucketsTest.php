@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Models\NewsletterSubscriber;
 use App\Models\TeamNewsItem;
 use App\Models\User;
+use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\URL;
@@ -154,4 +156,48 @@ it('ограничава потвърждаването на парола по �
         ->post('/confirm-password', ['password' => 'password'])
         ->assertRedirect()
         ->assertSessionHasNoErrors();
+});
+
+it('един адрес записва най-много 50 имейла на ден за бюлетина, а не 5 в минута без край', function () {
+    foreach (range(1, 10) as $minute) {
+        foreach (range(1, 5) as $i) {
+            $this->post(route('newsletter.subscribe'), ['email' => "fen-{$minute}-{$i}@example.bg"])
+                ->assertRedirect();
+        }
+
+        $this->travel(61)->seconds();
+    }
+
+    $this->post(route('newsletter.subscribe'), ['email' => 'fen-51@example.bg'])
+        ->assertTooManyRequests();
+
+    expect(NewsletterSubscriber::query()->count())->toBe(50);
+
+    $this->travel(1)->days();
+
+    $this->post(route('newsletter.subscribe'), ['email' => 'fen-51@example.bg'])
+        ->assertRedirect();
+});
+
+it('един акаунт иска най-много 6 писма за потвърждение на ден', function () {
+    Notification::fake();
+
+    $user = User::factory()->unverified()->create();
+
+    foreach (range(1, 6) as $i) {
+        $this->actingAs($user)->post(route('verification.send'))->assertRedirect();
+        $this->travel(61)->seconds();
+    }
+
+    $this->actingAs($user)
+        ->post(route('verification.send'))
+        ->assertTooManyRequests();
+
+    Notification::assertSentToTimes($user, VerifyEmail::class, 6);
+
+    $other = User::factory()->unverified()->create();
+
+    $this->actingAs($other)->post(route('verification.send'))->assertRedirect();
+    $this->travel(1)->days();
+    $this->actingAs($user)->post(route('verification.send'))->assertRedirect();
 });

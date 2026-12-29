@@ -38,6 +38,14 @@ class NewsletterController extends Controller
             $subscriber->update(['unsubscribed_at' => null, 'subscribed_at' => now()]);
         }
 
+        // Whoever has an account gets the mails through it and never through
+        // this list (NewsletterAudience), so signing up again after „Спри
+        // имейлите“ has to lift that stop, or the thanks below promise nothing.
+        User::query()
+            ->where('email', $email)
+            ->whereNotNull('email_opt_out_at')
+            ->update(['email_opt_out_at' => null]);
+
         return back()->with('success', 'Благодарим! Записахме те за бюлетина.');
     }
 

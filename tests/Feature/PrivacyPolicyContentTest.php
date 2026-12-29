@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\AuthEvent;
 use Inertia\Testing\AssertableInertia as Assert;
 
 /*
@@ -33,7 +34,7 @@ it('описва етикетите на линковете и вградени�
     expect($text)
         ->toContain('utm_source, utm_medium, utm_campaign и utm_content')
         ->toContain('параметър src')
-        ->toContain('Facebook, Instagram, Messenger, Telegram, Viber или TikTok')
+        ->toContain('Facebook, Instagram, Messenger, Telegram, Viber, TikTok, LinkedIn или друго приложение')
         ->toContain('не се пази в бисквитка')
         // Narrow on purpose: the web server's access log still sees the URL.
         ->toContain('fbclid и gclid не записваме към посещенията')
@@ -84,8 +85,35 @@ it('обобщението на всяко каране изброява и гр
 it('казва, че и каранията с акаунт пазят вградения браузър', function () {
     // StoreGameSessionRequest adds context.in_app (InAppBrowser) to every session.
     expect(privacyPolicyText())
-        ->toContain('семейството на графичния процесор, дали играта е отворена във вградения браузър на Facebook, Instagram, Messenger, Telegram, Viber или TikTok)')
+        ->toContain('семейството на графичния процесор, дали играта е отворена във вградения браузър на Facebook, Instagram, Messenger, Telegram, Viber, TikTok, LinkedIn или друго приложение)')
         ->toContain('операционна система без версия, вградения браузър, ако има такъв, размер на екрана');
+});
+
+it('казва какво пази записаната обиколка и че другите карат срещу нея', function () {
+    // game_lap_records.input_trace and ghost_frames; the same of game_race_records; the duel link, /game/ghost and /game/race-ghost.
+    expect(privacyPolicyText())
+        ->toContain('сектори, невалидни обиколки, предупреждения и позиция в състезание, паузи, рестарти и скриване на раздела')
+        ->toContain('движенията на управлението ти и пътя на болида')
+        ->toContain('могат да карат срещу духа на твоята обиколка или състезание и виждат краткото ти име');
+});
+
+it('казва, че всяко посещение на играта пази вида на устройството и дневния хеш, и с акаунт', function () {
+    // GameVisitRecorder::record() writes device and visitor_key into every row.
+    expect(privacyPolicyText())
+        ->toContain('За всяко посещение на играта, със или без акаунт, пазим вида на устройството (телефон или компютър) и псевдонимен дневен хеш');
+});
+
+it('описва дневника на входовете със срока, който model:prune спазва', function () {
+    expect(privacyPolicyText())
+        ->toContain('всяко влизане и излизане и всеки неуспешен опит за вход, с имейла, IP адреса и браузъра')
+        ->toContain('се трият след '.AuthEvent::RETENTION_DAYS.' дни, а ако изтриеш акаунта си — заедно с него');
+});
+
+it('казва какво пази играта в браузъра', function () {
+    expect(privacyPolicyText())
+        ->toContain('най-добрата ти обиколка на всяка писта (за да караш срещу духа си)')
+        ->toContain('до 24 часа — каранията, които още не са записани в акаунт')
+        ->toContain('поправката на часовника за обратното броене (sessionStorage)');
 });
 
 it('назовава Plausible и Bunny Fonts като обработващи и остава без аналитични бисквитки', function () {

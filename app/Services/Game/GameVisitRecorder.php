@@ -93,7 +93,12 @@ class GameVisitRecorder
         /** @var User|null $user */
         $user = $request->user();
 
-        return ! $user?->is_admin && preg_match(self::NOT_A_VISITOR, (string) $request->userAgent()) !== 1;
+        return ! $user?->is_admin && ! $this->isBot($request);
+    }
+
+    public function isBot(Request $request): bool
+    {
+        return preg_match(self::NOT_A_VISITOR, (string) $request->userAgent()) === 1;
     }
 
     /**

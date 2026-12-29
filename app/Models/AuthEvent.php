@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Prunable;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
@@ -19,6 +21,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class AuthEvent extends Model
 {
+    use Prunable;
+
+    /**
+     * The rows hold an e-mail, an IP address and a browser. After this many
+     * days model:prune (routes/console.php) deletes them.
+     */
+    public const RETENTION_DAYS = 90;
+
     public const TYPE_LOGIN = 'login';
 
     public const TYPE_LOGOUT = 'logout';
@@ -43,6 +53,12 @@ class AuthEvent extends Model
         'ip_address',
         'user_agent',
     ];
+
+    /** @return Builder<static> */
+    public function prunable(): Builder
+    {
+        return static::query()->where('created_at', '<', now()->subDays(self::RETENTION_DAYS));
+    }
 
     public function user(): BelongsTo
     {

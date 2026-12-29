@@ -133,34 +133,36 @@ Route::middleware('feature:rivalries')->group(function () {
     Route::get('/rivalries/{slug}', [RivalriesController::class, 'show'])->name('rivalries.show');
 });
 
-Route::middleware('feature:game')->group(function () {
+// game.lock и game.announcement действат само докато играта е заключена, но
+// обявена (FEATURE_GAME_OPENS_AT, виж App\Services\Game\GameAccess).
+Route::middleware(['game.lock', 'game.announcement', 'feature:game'])->group(function () {
     Route::get('/game', [GameController::class, 'index'])->name('game');
 
     // Класация: публична за четене (лилави рекорди за всички), запис само с
     // вход. Throttle-ната е като духа: панелът на всяка карта я вика често,
     // а гост без лимит удря 4 заявки към базата на всяко зареждане.
-    // Изрични префикси на кофите — голият 'throttle:N,M' дели една кофа с
-    // всеки друг гол рут (виж ThrottleBucketsTest).
+    // Границите на всички адреси на играта са в GameRateLimits: гостите се
+    // броят и по адрес, а зад един адрес на мобилен оператор са много хора.
     Route::get('/game/leaderboard/{track}', [GameLeaderboardController::class, 'show'])
-        ->middleware('throttle:60,1,game-leaderboard')
+        ->middleware('throttle:game-leaderboard')
         ->name('game.leaderboard');
     // Духът на потребител за дуел — публичен, както класацията. Границата на
     // id-то е и защита: неограничено [0-9]+ прелива PHP int → 500 за гост.
     Route::get('/game/ghost/{track}/{user}', [GameLeaderboardController::class, 'ghost'])
         ->where('user', '[0-9]{1,10}')
-        ->middleware('throttle:60,1,game-ghost')
+        ->middleware('throttle:game-ghost')
         ->name('game.ghost');
     Route::get('/game/race-ghost/{track}/{user}', [GameLeaderboardController::class, 'raceGhost'])
         ->where('user', '[0-9]{1,10}')
-        ->middleware('throttle:60,1,game-race-ghost')
+        ->middleware('throttle:game-race-ghost')
         ->name('game.race-ghost');
     Route::post('/game/lap', [GameLeaderboardController::class, 'store'])
-        ->middleware(['auth', 'throttle:30,1,game-lap'])
+        ->middleware(['auth', 'throttle:game-lap'])
         ->name('game.lap.store');
     // „Какво би постигнало това време" — публично, защото е за госта, който
     // още не е влязъл. Не пише нищо, само чете класацията.
     Route::post('/game/lap/preview', [GameLeaderboardController::class, 'preview'])
-        ->middleware('throttle:30,1,game-lap-preview')
+        ->middleware('throttle:game-lap-preview')
         ->name('game.lap.preview');
     // Пътят на госта към запазено време: зад 'auth', за да остави Laravel
     // intended URL-а в сесията. След вход/регистрация човекът се връща тук,
@@ -170,22 +172,22 @@ Route::middleware('feature:game')->group(function () {
         ->name('game.save-lap');
     // Състезание трае поне няколко минути, а всяко преиграване е ~1–2 s CPU
     // на опашката за цялото поле — затова лимитът е тесен: 3 на минута
-    // покриват повторен опит, но не и наводняване на worker-а.
+    // и 60 на час покриват повторен опит, но не и наводняване на worker-а.
     Route::post('/game/race', [GameLeaderboardController::class, 'storeRace'])
-        ->middleware(['auth', 'throttle:3,1,game-race'])
+        ->middleware(['auth', 'throttle:game-race'])
         ->name('game.race.store');
     // „Карай" на регистриран потребител — следата „пробвал е играта" за
     // админа (Играчи). Без вход не записваме нищо: гостът няма акаунт.
     Route::post('/game/session', [GameSessionController::class, 'store'])
-        ->middleware(['auth', 'throttle:30,1,game-session'])
+        ->middleware(['auth', 'throttle:game-session'])
         ->name('game.session.store');
     Route::post('/game/session/{session}/events', [GameSessionController::class, 'events'])
         ->whereNumber('session')
-        ->middleware(['auth', 'throttle:120,1,game-session-events'])
+        ->middleware(['auth', 'throttle:game-session-events'])
         ->name('game.session.events');
     // Гост-„Карай" — без вход; регистрираните минават през /game/session.
     Route::post('/game/visit', [GameVisitController::class, 'store'])
-        ->middleware('throttle:30,1,game-visit')
+        ->middleware('throttle:game-visit')
         ->name('game.visit.store');
     Route::post('/game/feedback', [GameFeedbackController::class, 'store'])
         ->middleware(['auth', 'throttle:5,1,game-feedback'])
@@ -195,7 +197,7 @@ Route::middleware('feature:game')->group(function () {
     // failures happen before an account or a run exists. Named bucket, so a
     // failing client cannot exhaust the other game buckets.
     Route::post('/game/failure', [GameFailureController::class, 'store'])
-        ->middleware('throttle:20,1,game-failure')
+        ->middleware('throttle:game-failure')
         ->name('game.failure.store');
 });
 
@@ -236,8 +238,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('news.comments.store');
     Route::delete('/comments/{comment}', [CommentsController::class, 'destroy'])->name('comments.destroy');
 });
+// An address is active at once, and every mass mail of the day goes to it out
+// of the same small daily limit, so a day has a bound of its own as well.
 Route::post('/newsletter/subscribe', [NewsletterController::class, 'subscribe'])
-    ->middleware('throttle:5,1,newsletter')
+    ->middleware(['throttle:5,1,newsletter', 'throttle:50,1440,newsletter-day'])
     ->name('newsletter.subscribe');
 // Legacy: линкове от стари потвърждаващи имейли (double opt-in е премахнат).
 Route::get('/newsletter/confirm/{token}', [NewsletterController::class, 'confirm'])->name('newsletter.confirm');

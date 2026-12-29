@@ -7,8 +7,10 @@ namespace App\Filament\Resources\GamePlayers\Widgets;
 use App\Models\GameVisit;
 use App\Services\Game\GameFunnel;
 use Carbon\CarbonImmutable;
+use Filament\Schemas\Components\Component;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
+use Illuminate\Support\HtmlString;
 
 /**
  * Кой влиза в играта — и гостите. Отварянията и гост-стартовете идват от
@@ -23,6 +25,20 @@ class GameVisitsOverview extends StatsOverviewWidget
     protected ?string $heading = 'Посещения на играта';
 
     protected ?string $description = 'Днес · 7 дни · 30 дни (софийско време). Гостите се броят по дневен хеш — уникални за деня, без бисквитка; гост, който после влезе в акаунта си, се брои и в двете. Опит = „Карай", рестарт или „Нова обиколка". Твоите отваряния и карания като админ не се броят.';
+
+    /**
+     * Filament draws an uncontained section as a grid with one automatic
+     * column. The long description widened it to its full length on one line
+     * and pushed the right half of the stats out of the page. A zero-width
+     * block that grows to 100 % wraps instead.
+     */
+    public function getSectionContentComponent(): Component
+    {
+        return parent::getSectionContentComponent()
+            ->description(new HtmlString(
+                '<span style="display: block; width: 0; min-width: 100%">'.e($this->getDescription()).'</span>'
+            ));
+    }
 
     protected function getStats(): array
     {

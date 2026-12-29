@@ -44,8 +44,10 @@ function fixtureRace(array $fixture, array $overrides = []): GameRaceRecord
 $withoutNode = fn (): bool => trim((string) shell_exec('node --version 2>&1')) === '';
 
 it('има retry прозорец над максималното време на валидатора', function () {
-    expect(config('queue.connections.database.retry_after'))
-        ->toBeGreaterThan((new ValidateGameRaceJob(1))->timeout);
+    $job = new ValidateGameRaceJob(1);
+
+    expect(ValidateGameRaceJob::REPLAY_SECONDS)->toBeLessThan($job->timeout)
+        ->and(config('queue.connections.database.retry_after'))->toBeGreaterThan($job->timeout);
 });
 
 it('потвърждава истинско състезание чрез преиграване на цялото поле в Node', function () {
@@ -128,14 +130,22 @@ it('счупен трейс дава rejected, а не 500', function () {
     expect($record->refresh()->verify_status)->toBe('rejected');
 })->skip($withoutNode, 'Node не е наличен в тази среда.');
 
-it('инфраструктурен провал дава error и състезанието остава в класацията', function () {
+it('инфраструктурен провал дава error и състезанието не се брои, докато някой не го преиграе', function () {
     config(['game.validator.node' => 'padok-no-such-node-binary']);
     $record = fixtureRace($this->fixture);
+
+    expect(GameRaceRecord::query()->counted()->count())->toBe(1);
 
     (new ValidateGameRaceJob($record->id))->handle(new NodeReplayRunner);
 
     expect($record->refresh()->verify_status)->toBe('error')
-        ->and(GameRaceRecord::query()->counted()->count())->toBe(1);
+        ->and(GameRaceRecord::query()->counted()->count())->toBe(0);
+
+    // The race had been replayed before: a failed second run takes nothing.
+    $record->update(['verify_status' => 'verified']);
+    (new ValidateGameRaceJob($record->id))->handle(new NodeReplayRunner);
+
+    expect($record->refresh()->verify_status)->toBe('verified');
 });
 
 it('отхвърля чакащ job от стари правила без да стартира валидатора', function () {
@@ -194,7 +204,7 @@ function raceReplayReturning(?array $result): NodeReplayRunner
         /** @param array<string, mixed>|null $result */
         public function __construct(private readonly ?array $result) {}
 
-        public function run(string $script, array $payload, int $recordId): ?array
+        public function run(string $script, array $payload, int $recordId, int $timeoutSeconds): ?array
         {
             return $this->result;
         }

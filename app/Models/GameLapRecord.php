@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Services\Game\GameAccess;
 use Database\Factories\GameLapRecordFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -30,6 +31,7 @@ use Illuminate\Support\Facades\DB;
  * @property string|null $review_reason fast_bot | p1_margin | null
  * @property Carbon|null $flagged_at
  * @property Carbon|null $reviewed_at
+ * @property bool $driven_locked driven by an admin while the game was locked (GameAccess)
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -79,6 +81,7 @@ class GameLapRecord extends Model
         'review_reason',
         'flagged_at',
         'reviewed_at',
+        'driven_locked',
     ];
 
     /** @return array<string, string> */
@@ -94,15 +97,25 @@ class GameLapRecord extends Model
             'lap_ticks' => 'integer',
             'flagged_at' => 'datetime',
             'reviewed_at' => 'datetime',
+            'driven_locked' => 'boolean',
         ];
     }
 
     /**
-     * Обиколките, които се броят в класацията: всичко освен отхвърлените от
-     * сървърното преиграване. NULL (стари записи/без трейс) и pending/error
-     * остават — не наказваме никого без доказателство. 'review' също остава:
-     * подозрителната обиколка се вижда веднага, а значките и седмичният пост
-     * чакат 'verified' (одобрение или 48 ч).
+     * The laps that count: on the boards, in the ranks, the records, the duels
+     * and the badges. NULL is an old lap without a trace. 'pending' counts, so
+     * a player sees himself at once, and so does 'review': that lap has been
+     * replayed, only its badges and the weekly post wait for 'verified'.
+     *
+     * 'rejected' does not count, and neither does 'error': its replay failed
+     * on our side, so nobody knows whether the time is true. It is replayed
+     * again by itself (GameReplayRetryService) and counts from then on.
+     *
+     * A blocked player is on no board. His laps stay, so lifting the block
+     * brings everything back.
+     *
+     * Laps an admin drove while the game was locked count only until it opens:
+     * then nobody else sees a board, and he tests against real ones.
      *
      * @param  Builder<GameLapRecord>  $query
      * @return Builder<GameLapRecord>
@@ -114,8 +127,13 @@ class GameLapRecord extends Model
             ->where(function (Builder $inner): void {
                 $inner
                     ->whereNull($inner->qualifyColumn('verify_status'))
-                    ->orWhere($inner->qualifyColumn('verify_status'), '!=', 'rejected');
-            });
+                    ->orWhereNotIn($inner->qualifyColumn('verify_status'), ['rejected', 'error']);
+            })
+            ->whereNotIn($query->qualifyColumn('user_id'), User::query()->whereNotNull('banned_at')->select('id'))
+            ->unless(
+                app(GameAccess::class)->isAnnounced(),
+                fn (Builder $inner) => $inner->where($inner->qualifyColumn('driven_locked'), false),
+            );
     }
 
     /**
@@ -132,7 +150,7 @@ class GameLapRecord extends Model
     /**
      * Everything but the laps in review: for what cannot be taken back yet
      * need not wait for 'verified', such as the track count of the game
-     * badges. NULL, pending and error stay, as in counted(): 'review' is the
+     * badges. NULL and pending stay, as in counted(): 'review' is the
      * server's own evidence against a lap, a slow queue is not.
      *
      * @param  Builder<GameLapRecord>  $query
@@ -173,6 +191,10 @@ class GameLapRecord extends Model
      * One locked step: choosing the best and clearing the rest must not
      * interleave with another validation of the same user and track
      * (ValidateGameLapJob's WithoutOverlapping guards only between workers).
+     *
+     * Laps from the locked game stay out of it on both sides: they stop
+     * counting at the opening and must not have cost the player the ghost of
+     * the lap that counts from then on.
      */
     public static function pruneGhostFrames(int $userId, string $trackSlug): void
     {
@@ -180,6 +202,7 @@ class GameLapRecord extends Model
             $best = self::query()
                 ->counted()
                 ->notInReview()
+                ->where('driven_locked', false)
                 ->where('user_id', $userId)
                 ->where('track_slug', $trackSlug)
                 ->whereNotNull('ghost_frames')
@@ -194,6 +217,7 @@ class GameLapRecord extends Model
 
             self::query()
                 ->notInReview()
+                ->where('driven_locked', false)
                 ->where('user_id', $userId)
                 ->where('track_slug', $trackSlug)
                 ->whereKeyNot($best->getKey())

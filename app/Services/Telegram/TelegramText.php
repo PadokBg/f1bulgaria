@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Telegram;
 
+use App\Support\PublicName;
+
 /**
  * Помощни функции за текста на съобщенията в Telegram (HTML режим).
  *
@@ -23,6 +25,19 @@ class TelegramText
     public static function escape(?string $value): string
     {
         return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    }
+
+    /**
+     * A member's name for a channel post: short („Иван П.“), escaped and never
+     * a link. Telegram makes one by itself out of a plain address („sait.com“,
+     * „tg://…“) or „@име“, so an invisible word joiner goes behind every dot,
+     * colon and at sign that something follows. „Иван П.“ stays as it is.
+     */
+    public static function memberName(?string $name): string
+    {
+        $short = PublicName::short($name);
+
+        return self::escape(preg_replace('/([.@:])(?=\S)/u', '$1'."\u{2060}", $short) ?? $short);
     }
 
     /**

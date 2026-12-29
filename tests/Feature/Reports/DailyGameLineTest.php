@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use App\Mail\DailyActivityMail;
 use App\Models\GameFailure;
+use App\Models\GameLapRecord;
+use App\Models\GameRaceRecord;
 use App\Models\GameSession;
 use App\Models\GameVisit;
 use App\Models\User;
@@ -77,4 +79,50 @@ it('не брои тестовете на админа като играч', fun
     $this->artisan('report:daily-activity')->assertSuccessful();
 
     Mail::assertSent(DailyActivityMail::class, fn (DailyActivityMail $mail): bool => $mail->stats['game'] === 'Никой не е отварял играта.');
+});
+
+it('в неделя вечер напомня, че утре излизат резултатите, само ако има обиколки за преглед', function () {
+    $note = 'Утре в 10:00 ч. резултатите от седмицата отиват в канала без обиколките, които още чакат в „Обиколки за преглед“.';
+    $notes = function (string $sofia): array {
+        Mail::fake();
+        $this->travelTo(CarbonImmutable::parse($sofia, 'Europe/Sofia'));
+        $this->artisan('report:daily-activity')->assertSuccessful();
+
+        return Mail::sent(DailyActivityMail::class)->sole()->stats['game_notes'];
+    };
+
+    expect($notes('2027-01-17 23:55:00'))->toBe([]);
+
+    GameLapRecord::factory()->create(['verify_status' => 'review', 'review_reason' => 'p1_margin', 'flagged_at' => '2027-01-17 18:00:00']);
+
+    expect($notes('2027-01-16 23:55:00'))->toBe([])
+        ->and($notes('2027-01-18 23:55:00'))->toBe([])
+        ->and($notes('2027-01-17 23:55:00'))->toBe([$note])
+        ->and(Mail::sent(DailyActivityMail::class)->sole()->render())->toContain($note);
+
+    config(['features.game' => false]);
+
+    expect($notes('2027-01-17 23:55:00'))->toBe([]);
+});
+
+it('брои каранията, които сървърът не успя да преиграе днес, и докато играта е заключена', function () {
+    // Last tried yesterday: said in yesterday's mail.
+    GameLapRecord::factory()->create(['verify_status' => 'error', 'updated_at' => now()->subDay()]);
+    GameLapRecord::factory()->create(['verify_status' => 'verified']);
+    config(['features.game' => false]);
+
+    $this->artisan('report:daily-activity')->assertSuccessful();
+
+    GameLapRecord::factory()->count(2)->create(['verify_status' => 'error']);
+    GameRaceRecord::factory()->create(['verify_status' => 'error']);
+
+    $this->artisan('report:daily-activity')->assertSuccessful();
+
+    $mails = Mail::sent(DailyActivityMail::class);
+
+    expect($mails->first()->stats['game_notes'])->toBe([])
+        ->and($mails->last()->stats['game_notes'])->toBe([
+            'Днес сървърът не успя да преиграе 3 карания (2 обиколки, 1 състезание). Не се броят в класацията, докато не успее; опитва пак всеки час, до две седмици.',
+        ])
+        ->and($mails->last()->render())->toContain('не успя да преиграе 3 карания');
 });

@@ -17,7 +17,9 @@ use Throwable;
  * GameVisitRecorder (same daily visitor hash, same admin and bot filter) and,
  * like it, never breaks the page: a database error is logged and swallowed,
  * because the player is already looking at a failure and the beacon must not
- * add a second one.
+ * add a second one. The one difference: while the game is locked the admins'
+ * failures count, because then nobody else can open it, and the phones they
+ * try are what the lock is for.
  */
 class GameFailureRecorder
 {
@@ -39,14 +41,21 @@ class GameFailureRecorder
 
     private const BOOLEAN_CONTEXT = ['low_power', 'webgl2', 'fullscreen', 'visible'];
 
-    public function __construct(private readonly GameVisitRecorder $visits) {}
+    public function __construct(
+        private readonly GameVisitRecorder $visits,
+        private readonly GameAccess $access,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $data  StoreGameFailureRequest::validated()
      */
     public function record(Request $request, array $data): void
     {
-        if (! $this->visits->isCountable($request)) {
+        $isCountable = $this->access->isAnnounced()
+            ? ! $this->visits->isBot($request)
+            : $this->visits->isCountable($request);
+
+        if (! $isCountable) {
             return;
         }
 

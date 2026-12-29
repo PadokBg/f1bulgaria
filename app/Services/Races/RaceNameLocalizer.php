@@ -46,4 +46,20 @@ class RaceNameLocalizer
             $race->race_datetime_utc?->year,
         );
     }
+
+    /**
+     * „Лас Вегас, САЩ“ or, where the two are one word, „Монако“. Only for
+     * people to read: races.circuit and races.country stay English, the
+     * search, the news pictures and the calendar feeds go by them.
+     */
+    public function place(Race $race): string
+    {
+        $circuits = [...(array) config('race-places-bg.circuits'), ...(array) config('game-track-names-bg')];
+        $countries = (array) config('race-places-bg.countries');
+
+        return collect([
+            $circuits[(string) $race->jolpica_id] ?? $race->circuit,
+            $countries[(string) $race->country] ?? $race->country,
+        ])->filter()->unique()->implode(', ');
+    }
 }

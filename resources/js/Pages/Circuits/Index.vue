@@ -24,7 +24,7 @@ const tabs = [
 
     <PublicLayout>
         <h1 class="mb-2 font-display text-2xl font-black sm:text-3xl">Писти</h1>
-        <p class="mb-6 text-sm text-zinc-500">История и all-time класиране за всяка писта в базата.</p>
+        <p class="mb-6 text-sm text-zinc-500">История и класиране за всички времена на всяка писта в базата.</p>
 
         <!-- Филтър -->
         <div class="mb-6 flex flex-wrap gap-2">

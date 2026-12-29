@@ -6,8 +6,10 @@ namespace App\Http\Requests\Auth;
 
 use App\Models\User;
 use App\Support\AttributionLabel;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rules\Password;
+use Illuminate\Validation\Validator;
 
 /**
  * The register form. Besides the Breeze fields it carries the 16+
@@ -41,6 +43,24 @@ class RegisterUserRequest extends FormRequest
             'password' => ['required', 'confirmed', Password::defaults()],
             'age_confirmed' => ['accepted'],
             'source' => ['nullable', 'string', 'max:32', 'regex:'.AttributionLabel::PATTERN],
+        ];
+    }
+
+    /**
+     * A form without the age tick at all is the page as it was before the
+     * release, still open in somebody's browser. It has no place for that
+     * error and would only empty the passwords, so the e-mail field says it.
+     *
+     * @return list<Closure(Validator): void>
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator): void {
+                if (! $this->has('age_confirmed')) {
+                    $validator->errors()->add('email', 'Обновихме тази страница. Презареди я и опитай пак.');
+                }
+            },
         ];
     }
 

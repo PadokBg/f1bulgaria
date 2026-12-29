@@ -9,6 +9,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
  * присъждането и изчезва чак когато потребителят го затвори (или отвори
  * профила си от него). Няма авто-затваряне по таймер: значка се печели
  * рядко и заслужава да бъде видяна, не да изтече, докато човекът чете.
+ *
+ * Its layer is over the page's header (z-30) and under the game's stage
+ * (z-40): on a phone it would lie on the brake. It is there after the drive.
  */
 const page = usePage();
 
@@ -28,10 +31,13 @@ onBeforeUnmount(() => clearTimeout(enterTimer));
 const dismiss = () => {
     visible.value = false;
 
-    // POST-ът маркира всички невидени; back() опреснява props и v-if-ът
+    // POST-ът маркира показаните; back() опреснява props и v-if-ът
     // сваля компонента. Ако заявката се загуби (затворен таб по средата),
     // тостът просто ще се появи пак следващия път — нищо не се губи.
-    router.post(route('badges.seen'), {}, { preserveScroll: true, preserveState: true });
+    // Only the shown ones: a badge won since the page opened (a lap in the
+    // game) has not been seen, and is announced on the next page. Until then
+    // the notice holds it unseen, so it must also catch no taps („invisible“).
+    router.post(route('badges.seen'), { slugs: badges.value.map((badge) => badge.slug) }, { preserveScroll: true, preserveState: true });
 };
 
 const profileUrl = computed(() =>
@@ -42,12 +48,12 @@ const profileUrl = computed(() =>
 <template>
     <div
         v-if="badges.length && user"
-        class="fixed inset-x-3 bottom-3 z-50 transition-all duration-500 motion-reduce:transition-none sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-96"
-        :class="visible ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'"
+        class="fixed inset-x-3 bottom-3 z-[35] transition-all duration-500 motion-reduce:transition-none sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-96"
+        :class="visible ? 'translate-y-0 opacity-100' : 'invisible translate-y-4 opacity-0'"
         role="status"
         aria-live="polite"
     >
-        <div class="overflow-hidden rounded-2xl border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/60">
+        <div class="max-h-[calc(100dvh-1.5rem)] overflow-y-auto overflow-x-hidden rounded-2xl border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/60">
             <!-- Шахматна лента — същият празничен език като финала на куиза. -->
             <div class="flag h-1.5" aria-hidden="true" />
 

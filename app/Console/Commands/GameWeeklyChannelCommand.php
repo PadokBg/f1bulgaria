@@ -33,8 +33,8 @@ use Illuminate\Support\Collection;
  * The wrap reads only laps and races the server replay has VERIFIED: the
  * badge is permanent and the channel post public, and neither can be taken
  * back. A record still 'pending' (the queue worker down, as for 13 days once)
- * or 'error' (Node failed) stays on the site's boards, which can correct
- * themselves, but never wins the week here.
+ * is on the site's boards, which can correct themselves, but never wins the
+ * week here. A blocked player is on neither (GameLapRecord::scopeCounted).
  *
  * The same dedupe is why "open" must only post in the race's own week. The
  * resolver returns the NEXT game-track race even two weeks ahead; posting it

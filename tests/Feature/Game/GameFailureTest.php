@@ -171,6 +171,25 @@ it('не записва админа и ботовете, но им отгова
     expect(GameFailure::query()->count())->toBe(0);
 });
 
+it('записва срива на админа, докато играта е заключена и само той я кара', function () {
+    config(['features.game' => false, 'features.game_opens_at' => '2027-01-11T10:30']);
+    $admin = User::factory()->create(['is_admin' => true]);
+
+    $this->actingAs($admin)->postJson(route('game.failure.store'), failurePayload())->assertNoContent();
+
+    expect(GameFailure::query()->sole())
+        ->user_id->toBe($admin->id)
+        ->stage->toBe('launch')
+        ->context->toMatchArray(['gpu_family' => 'powervr']);
+
+    // The filter of bots stays: a robot browser says nothing about a phone.
+    $this->withHeader('User-Agent', 'Mozilla/5.0 HeadlessChrome/153.0.0.0')
+        ->postJson(route('game.failure.store'), failurePayload())
+        ->assertNoContent();
+
+    expect(GameFailure::query()->count())->toBe(1);
+});
+
 it('спира на дневния таван за един посетител и започва отначало на следващия софийски ден', function () {
     // The throttle (20/min) sits in front of the cap; here we test the cap itself.
     $this->withoutMiddleware(ThrottleRequests::class);

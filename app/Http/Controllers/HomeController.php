@@ -8,6 +8,7 @@ use App\Models\RaceDataRecap;
 use App\Models\RaceSession;
 use App\Models\Season;
 use App\Models\TeamNewsItem;
+use App\Services\Game\GameAnnouncement;
 use App\Services\Game\GameWeekPromo;
 use App\Services\Hero\HeroRaceContext;
 use App\Services\Hero\NextRaceResolver;
@@ -38,6 +39,7 @@ class HomeController extends Controller
         PredictionCtaService $predictionCta,
         LeaderboardService $leaderboard,
         TsolovMeter $tsolov,
+        GameAnnouncement $gameAnnouncement,
     ): Response {
         $hero = $resolver->resolve();
 
@@ -49,6 +51,7 @@ class HomeController extends Controller
             'topNews' => $this->topNews(),
             'predictionCta' => $this->predictionCta($hero, $predictionCta),
             'gameTeaser' => $this->gameTeaser(),
+            'gameAnnouncement' => $gameAnnouncement->strip('home'),
             'tsolov' => $tsolov->summary(),
             // Не е optional/defer нарочно: и двете биха го скрили при първо
             // зареждане, а смисълът му е да се види веднага. Гостът не плаща —

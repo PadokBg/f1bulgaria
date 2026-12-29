@@ -90,9 +90,30 @@ it('canonicalises every tracked /game link to the bare page', function () {
     $head = gameSeoHead('/game?track=baku&src=home&utm_source=telegram&utm_medium=social&utm_campaign=baku-2026');
 
     expect($head)->toContain('<link rel="canonical" href="https://padok.bg/game">')
-        ->and(gameSeoMeta($head, 'property', 'og:url'))->toBe('https://padok.bg/game')
         ->and($head)->not->toContain('utm_source')
         ->and($head)->not->toContain('name="robots"');
+});
+
+/*
+ * Facebook and Messenger read the card from og:url, not from the link they
+ * were given: while it was /game for every link, no track card was ever seen.
+ */
+it('gives a link with a card of its own an address of its own to share', function () {
+    $rival = User::factory()->create(['name' => 'Иван Петров']);
+    GameLapRecord::factory()->for($rival)->create(['track_slug' => 'monza']);
+    $address = fn (string $uri): ?string => gameSeoMeta(gameSeoHead($uri), 'property', 'og:url');
+
+    expect($address('/game?track=baku&src=home&utm_source=telegram&utm_campaign=baku-2026'))->toBe('https://padok.bg/game?track=baku')
+        ->and($address("/game?utm_source=share&rival={$rival->id}&track=monza"))->toBe("https://padok.bg/game?track=monza&rival={$rival->id}")
+        // No lap of his there, so the card names no rival.
+        ->and($address("/game?track=spa&rival={$rival->id}"))->toBe('https://padok.bg/game?track=spa')
+        ->and($address('/game?track=monza&rival=999999'))->toBe('https://padok.bg/game?track=monza')
+        // The card of the bare page.
+        ->and($address('/game'))->toBe('https://padok.bg/game')
+        ->and($address('/game?track=nowhere'))->toBe('https://padok.bg/game')
+        ->and($address("/game?rival={$rival->id}"))->toBe('https://padok.bg/game')
+        // And no other page inherits it.
+        ->and($address('/calendar?track=monza'))->toBe('https://padok.bg/calendar');
 });
 
 it('shows the static share card, with its size, as a large image card', function () {

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Requests\StoreGameSessionEventsRequest;
 use App\Models\GameSession;
 use App\Models\User;
 use Illuminate\Support\Str;
@@ -149,6 +150,62 @@ it('rejects malformed or incomplete batches atomically', function (array $events
     'solo race finish' => [[drivingEvent(1, 'race_completed')]],
     'unexpected key' => [[drivingEvent(1, 'started') + ['extra' => true]]],
 ]);
+
+/*
+ * The validator unfolds each events.* rule over every element before it looks
+ * at max:30: 1,000 zeros (2 KB) held a PHP process for seven seconds.
+ */
+it('refuses a batch no page can send before the rules unfold it', function (Closure $events) {
+    $session = GameSession::factory()->tracked()->create();
+
+    $this->actingAs($session->user)->postJson(route('game.session.events', $session), ['events' => $events()])
+        ->assertUnprocessable()
+        // The rules never saw it, so there is no list of what is wrong with it.
+        ->assertJsonMissingPath('errors');
+
+    expect($session->events()->count())->toBe(0);
+})->with([
+    'a pile of zeros' => [fn (): array => array_fill(0, 3000, 0)],
+    'one event too many' => [fn (): array => array_map(fn (int $i): array => drivingEvent($i, 'heartbeat'), range(1, 31))],
+    'a pile inside one event' => [fn (): array => [drivingEvent(1, 'heartbeat', ['stack' => array_fill(0, 3000, 0)])]],
+    'a pile further down' => [fn (): array => [drivingEvent(1, 'heartbeat', ['stack' => [[array_fill(0, 3000, 0)]]])]],
+]);
+
+it('accepts the largest batch the rules know', function () {
+    $session = GameSession::factory()->tracked()->create();
+    $data = [
+        'phase' => 'flying', 'sector' => 2, 'progress' => 0.4, 'speed' => 118, 'lap_ms' => 90000, 'max_speed' => 203, 'frame_ms' => 33.4, 'render_scale' => 0.8,
+        'quality_tier' => 'auto-full', 'cadence_releases' => 1, 'lap_valid' => true, 'lap_number' => 1, 'race_position' => 2, 'warnings' => 1, 'error_code' => 'x',
+        'save_status' => 'saved', 'stage' => 'driving', 'recovery' => 'none', 'detail' => 'x', 'orientation' => 'landscape', 'fullscreen' => true, 'visible' => true,
+        'canvas_width' => 844, 'canvas_height' => 390, 'load_ms' => 1000, 'warmup_ms' => 1000, 'chunk_ms' => 1000, 'glb_ms' => 1000, 'tex_ms' => 1000, 'programs' => 20,
+        'long_frame_ms' => 100, 'stage_changes' => 1, 'audio_state' => 'running', 'audio_model' => 'v6-hybrid', 'muted' => false,
+    ];
+    $rules = (new StoreGameSessionEventsRequest)->rules();
+    $known = explode(',', Str::after(collect($rules['events.*.data'])->first(fn (string $rule): bool => str_starts_with($rule, 'array:')), 'array:'));
+
+    expect(array_keys($data))->toEqualCanonicalizing($known);
+
+    $events = array_map(fn (int $i): array => drivingEvent($i, 'heartbeat', $data), range(1, 30));
+    $this->actingAs($session->user)->postJson(route('game.session.events', $session), ['events' => $events])->assertNoContent();
+
+    expect($session->events()->count())->toBe(30);
+});
+
+it('keeps the screen density as a short number', function () {
+    $this->actingAs(User::factory()->create());
+    $start = fn (mixed $ratio) => $this->postJson(route('game.session.store'), [
+        'client_id' => (string) Str::uuid(), 'track' => 'monza', 'device' => 'mobile', 'mode' => 'solo', 'context' => ['pixel_ratio' => $ratio],
+    ]);
+
+    foreach ([[2.625, 2.625], ['1.1255', 1.126], [3, 3.0]] as [$sent, $stored]) {
+        $start($sent)->assertCreated();
+        expect(GameSession::query()->latest('id')->first()->context['pixel_ratio'])->toEqual($stored);
+    }
+
+    // „000…1.5" passed decimal:0,4 and was stored as it came, 900 KB a row.
+    $start(str_repeat('0', 100).'1.5')->assertUnprocessable()->assertJsonValidationErrors('context.pixel_ratio');
+    $start('11')->assertUnprocessable()->assertJsonValidationErrors('context.pixel_ratio');
+});
 
 it('records a graphics failure as a failed attempt with its reason', function (string $code) {
     // Двата известни случая на празно платно с жив HUD: отнет контекст (Brave

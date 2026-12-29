@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Services\Game\GameAccess;
 use Database\Factories\GameRaceRecordFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -41,6 +42,7 @@ class GameRaceRecord extends Model
         'ghost_frames',
         'race_ticks',
         'steer_class',
+        'driven_locked',
     ];
 
     /** @var list<string> */
@@ -59,13 +61,16 @@ class GameRaceRecord extends Model
             'laps' => 'integer',
             'verified_total_ms' => 'integer',
             'race_ticks' => 'integer',
+            'driven_locked' => 'boolean',
         ];
     }
 
     /**
      * Състезанията, които се броят в класацията: текущите версии на
-     * симулацията и правилата, без отхвърлените от преиграването. pending и
-     * error остават — не наказваме никого без доказателство.
+     * симулацията и правилата. The rest is as for laps, with the reasons
+     * there (GameLapRecord::scopeCounted): 'pending' counts, 'rejected' and
+     * 'error' do not, a blocked player is on no board, and races an admin
+     * drove while the game was locked count only until it opens.
      *
      * @param  Builder<GameRaceRecord>  $query
      * @return Builder<GameRaceRecord>
@@ -75,7 +80,12 @@ class GameRaceRecord extends Model
         return $query
             ->where($query->qualifyColumn('sim_version'), (int) config('game.sim_version', 3))
             ->where($query->qualifyColumn('race_version'), (int) config('game.race_version', 1))
-            ->where($query->qualifyColumn('verify_status'), '!=', 'rejected');
+            ->whereNotIn($query->qualifyColumn('verify_status'), ['rejected', 'error'])
+            ->whereNotIn($query->qualifyColumn('user_id'), User::query()->whereNotNull('banned_at')->select('id'))
+            ->unless(
+                app(GameAccess::class)->isAnnounced(),
+                fn (Builder $inner) => $inner->where($inner->qualifyColumn('driven_locked'), false),
+            );
     }
 
     /**

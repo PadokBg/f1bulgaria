@@ -28,3 +28,10 @@ it('другите error страници нямат мрежата с линк�
 
     expect($rendered)->not->toContain('Полезни страници');
 });
+
+it('има едно заглавие h1, което казва какво е станало', function () {
+    $html = $this->get('/nyama-takava-stranica')->assertNotFound()->getContent();
+
+    expect(substr_count($html, '<h1'))->toBe(1)
+        ->and($html)->toContain('<h1 class="message">Страницата не е намерена</h1>');
+});

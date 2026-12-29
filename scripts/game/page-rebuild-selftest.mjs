@@ -11,7 +11,10 @@
  *   W5.5   the lite offer: asked for once per device, never where the answer cannot be kept; a yes is a new Game in the
  *          rescue look, armed like a rebuild, never a live switch.
  *   W5.2, W5.7  the room chunk settles before `new Game`; the car's bytes start when the Game chunk is in, once per page.
- *   W5.12  the hotlap: a toast, the save and the next run after Game's step; a refused save is said on the stage.
+ *   W5.12  the hotlap: a toast, the save and the next run after Game's step; a refused or an undelivered save is said
+ *          on the stage.
+ *   W8     the browsers the lab does not have: an iPad is asked for the landscape alone, not for Safari's full screen;
+ *          the photo of an Android in-app browser, which drops the download, tells the way to Chrome.
  *
  * What the drive notes do with them (the toast, the reaction, the offer's answer) is drive-notes-selftest's.
  *
@@ -29,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
+import { needsSignIn, pendingRunMs, refusedForGood } from '../../resources/js/composables/usePendingGameRun.js';
 import { createFailureBeacon, failureContext, sessionErrorData } from '../../resources/js/game/failureBeacon.js';
 import { RECOVERY_COPY, classify, isChunkLoadError, tagFailure } from '../../resources/js/game/failureCopy.js';
 import * as policy from '../../resources/js/game/recoveryPolicy.js';
@@ -79,7 +83,7 @@ const LETS = ['GameClass', 'attemptCount', 'attemptStartedAt', 'captureWasImmers
 const STATEMENTS = ['RIVAL_COUNT', 'SAFE_GRAPHICS', 'LITE_OFFER_KEY', 'loadBar', 'localStore', 'setLoadStage', 'markLoadProgress', 'runtimeStage',
     'pageVisible', 'failureContextNow', 'NO_CONTEXT_MESSAGE', 'CONTEXT_REFUSED_PATTERN', 'creationFailure', 'useSafeGraphics', 'startLiteMode', 'startAgain', 'resumeOf', 'actOnFailure', 'reportFailure', 'handleFailure',
     'reportCarModelFallback', 'runDeferredRebuild', 'newLap', 'newRace', 'restart', 'duelFromBoard', 'startGame', 'beginLap', 'resetRun', 'quit', 'teardown', 'isDriving',
-    'holdPause', 'onInterruption', 'RESUME_COUNT_FROM', 'resumeDriving', 'takePhoto', 'enterCapture', 'hotlapAvailable', 'onFinish', 'submitLap'];
+    'holdPause', 'onInterruption', 'RESUME_COUNT_FROM', 'resumeDriving', 'takePhoto', 'enterCapture', 'hotlapAvailable', 'onFinish', 'keepUnsentRun', 'submitLap'];
 /** The page's own full-screen code (`ownScreen`); without it these are stubs that only note the call. */
 const SCREEN = ['canRequestFullscreen', 'hasUserActivation', 'exitRootFullscreen', 'requestRootFullscreen', 'enterImmersive', 'leaveImmersive', 'toggleImmersive', 'restoreImmersiveForNextRun',
     'onFullscreenChange', 'onImmersiveVisibility', 'onImmersiveKeydown', 'requestMobileLandscape', 'leaveMobilePresentation'];
@@ -97,7 +101,7 @@ const CAR = '/game-models/padok-car.glb?v=0a1b2c3d';
  */
 function harness({
     mobile = false, mode = 'solo', camera = 'onboard', transmission = 'manual', player = true, store = new Map(), storage = 'works', room = null, roomMs = 0, readyMs = READY_MS,
-    ownScreen = false, refused = false,
+    ownScreen = false, refused = false, userAgent = '',
 } = {}) {
     let now = 1000;
     let serial = 0;
@@ -295,6 +299,7 @@ function harness({
         lobbyPrefetcher: null,
         props: { lobbyAssets: { car: CAR } },
         sessionTracker: { current: null, end: log('tracker.end'), pause() {}, record() {} },
+        needsSignIn, pendingRunMs, refusedForGood, stashPendingRun: pendingRunMs, signedOut: box(false),
         activeDialog: {
             get value() {
                 if (explicit.preStart.value) return 'prestart';
@@ -315,7 +320,7 @@ function harness({
         canvas: box({ width: 844, height: 390 }),
         controlMode: box('tilt'),
         resumeCount: box(0),
-        navigator: { userActivation: { isActive: true } },
+        navigator: { userActivation: { isActive: true }, userAgent },
         screen: {
             orientation: {
                 lock: () => {
@@ -655,6 +660,49 @@ await check('a phone’s full screen after a rebuild: one still on its way stays
     assert.deepEqual(screenCalls(left), ['requestFullscreen', 'lock']);
 });
 
+await check('an iPad drives in the landscape without Safari’s full screen, after a pause too; an Android phone asks for it both times', async () => {
+    for (const [userAgent, asked] of [
+        ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15', false],
+        ['Mozilla/5.0 (iPad; CPU OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1', false],
+        ['Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36', true],
+    ]) {
+        const h = harness({ mobile: true, camera: 'chase', transmission: 'auto', ownScreen: true, userAgent });
+        void h.state.startGame(TRACK);
+        await h.pass(5000);
+        const presentation = asked ? ['requestFullscreen', 'lock'] : ['lock'];
+        h.clear();
+        h.state.beginLap();
+        await h.pass(1000);
+        assert.deepEqual([screenCalls(h), onScreen(h), h.games[0].running], [presentation, asked, true], userAgent);
+        h.state.holdPause('button');
+        h.setFullscreen(null);
+        h.clear();
+        h.state.resumeDriving(true);
+        await h.pass(5000);
+        assert.deepEqual([screenCalls(h), onScreen(h), sheet(h)], [presentation, asked, null], `${userAgent}: „Продължи“`);
+    }
+});
+
+await check('the photo in the replay: an Android in-app browser that shares no files tells the way to Chrome; every other phone shares it', async () => {
+    for (const [chrome, canShare, expected] of [
+        ['intent://padok.bg/game', undefined, [['showStageNote', 'Снимката се сваля и споделя от Chrome.', 8000, true]]],
+        ['intent://padok.bg/game', () => true, [['shareBlob', 'padok-igra.jpg']]],
+        [null, undefined, [['shareBlob', 'padok-igra.jpg']]],
+    ]) {
+        const h = harness({ mobile: true, camera: 'chase', transmission: 'auto' });
+        await drive(h);
+        h.explicit.gameApi.value = { photo: true };
+        h.explicit.chromeIntentUrl = { value: chrome };
+        h.explicit.navigator.canShare = canShare;
+        h.explicit.shareBlob = async (blob, name) => { h.calls.push(['shareBlob', name]); };
+        h.games[0].capturePhoto = async () => ({ type: 'image/jpeg' });
+        h.clear();
+        await h.state.takePhoto();
+        assert.deepEqual(h.calls, expected, `${chrome}, ${typeof canShare}`);
+        assert.equal(h.explicit.capturing.value, false, 'the button works again');
+    }
+});
+
 await check('a loss before the run keeps the pre-start, and its „Карай“ is a tap', async () => {
     const h = harness();
     void h.state.startGame(TRACK);
@@ -978,14 +1026,17 @@ await check('the hotlap: a toast against the best before the lap, the save, and 
     assert.deepEqual(h.names(), ['restoreImmersiveForNextRun', 'reset'], 'a lap too long to prove cannot be saved: the same');
 });
 
-await check('a refused save is said on the stage whenever no result dialog is there to say it', async () => {
+await check('a refused or an undelivered save is said on the stage whenever no result dialog is there to say it', async () => {
     const REFUSAL = 'Времето не мина проверката.';
-    const SAID = [['showStageNote', REFUSAL, 5000]];
-    for (const [label, hotlap, meanwhile, notes] of [
-        ['a hotlap', true, () => {}, SAID],
-        ['a hotlap whose switch went off before the answer', true, (h) => { h.explicit.settings.value.hotlap = false; }, SAID],
-        ['the player has left the result', false, (h) => h.state.newLap(), SAID],
-        ['the open result says it itself', false, () => {}, []],
+    const REFUSED = { response: { status: 422, data: { message: REFUSAL } } };
+    const KEPT = 'Времето още не е записано, но го пазим тук.';
+    for (const [label, hotlap, meanwhile, onStage, answer, says] of [
+        ['a hotlap', true, () => {}, true, REFUSED, REFUSAL],
+        ['a hotlap whose switch went off before the answer', true, (h) => { h.explicit.settings.value.hotlap = false; }, true, REFUSED, REFUSAL],
+        ['the player has left the result', false, (h) => h.state.newLap(), true, REFUSED, REFUSAL],
+        ['the open result says it itself', false, () => {}, false, REFUSED, REFUSAL],
+        ['a hotlap without network', true, () => {}, true, new Error('Network Error'), `${KEPT} Презареди страницата и ще го изпратим.`],
+        ['a hotlap after the session has ended', true, () => {}, true, { response: { status: 401, data: { message: 'Unauthenticated.' } } }, `${KEPT} Вече не си вписан: влез отново и ще го запишем.`],
     ]) {
         const h = harness();
         await drive(h);
@@ -997,10 +1048,10 @@ await check('a refused save is said on the stage whenever no result dialog is th
         h.state.onFinish(LAP);
         await h.pass(0);
         meanwhile(h);
-        refuse({ response: { status: 422, data: { message: REFUSAL } } });
+        refuse(answer);
         await h.pass(0);
-        assert.deepEqual(h.called('showStageNote'), notes, label);
-        assert.equal(h.explicit.submitError.value, REFUSAL, label);
+        assert.deepEqual(h.called('showStageNote'), onStage ? [['showStageNote', says, 5000]] : [], label);
+        assert.equal(h.explicit.submitError.value, says, label);
     }
 });
 

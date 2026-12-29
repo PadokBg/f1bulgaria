@@ -24,7 +24,10 @@ use Illuminate\Support\Facades\Cache;
  */
 class LeaderboardService
 {
-    public function __construct(private readonly GameLobbyState $lobby) {}
+    public function __construct(
+        private readonly GameLobbyState $lobby,
+        private readonly GameAccess $access,
+    ) {}
 
     /**
      * Лилавите (рекордни) времена за пистата.
@@ -71,18 +74,6 @@ class LeaderboardService
         bool $verifiedOnly = false,
         bool $excludeReview = false,
     ): Collection {
-        // has_ghost е нарочно all-time и в седмичния изглед (без $since):
-        // ghostOf() винаги сервира най-добрата обиколка на потребителя изобщо,
-        // така че дуелът има смисъл независимо кога е карана седмичната.
-        $withGhosts = GameLapRecord::query()
-            ->counted()
-            ->where('track_slug', $trackSlug)
-            ->whereNotNull('ghost_frames')
-            ->distinct()
-            ->pluck('user_id')
-            ->map(fn ($id): int => (int) $id)
-            ->all();
-
         $rows = $this->boardLaps($trackSlug, $since, $verifiedOnly, $excludeReview)
             ->join('users', 'users.id', '=', 'game_lap_records.user_id')
             ->groupBy('game_lap_records.user_id', 'users.name', 'users.avatar_path')
@@ -90,6 +81,21 @@ class LeaderboardService
             ->orderByRaw('MIN(lap_ms)')
             ->limit($limit)
             ->get();
+
+        // has_ghost е нарочно all-time и в седмичния изглед (без $since):
+        // ghostOf() винаги сервира най-добрата обиколка на потребителя изобщо,
+        // така че дуелът има смисъл независимо кога е карана седмичната.
+        // Asked for the shown rows only: the whole track means reading every
+        // lap of the week track, on every opening of the board.
+        $withGhosts = GameLapRecord::query()
+            ->counted()
+            ->where('track_slug', $trackSlug)
+            ->whereIn('user_id', $rows->pluck('user_id'))
+            ->whereNotNull('ghost_frames')
+            ->distinct()
+            ->pluck('user_id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
 
         $steerClasses = $this->bestLapSteerClasses($rows, $trackSlug, $since, $verifiedOnly, $excludeReview);
 
@@ -147,7 +153,9 @@ class LeaderboardService
             ->selectRaw('track_slug, MIN(lap_ms) as lap_ms')
             ->pluck('lap_ms', 'track_slug');
 
-        $names = collect($this->trackIndex())->pluck('name', 'slug');
+        // „Ред Бул Ринг", as everywhere else; the catalogue's Latin name is the fallback.
+        $names = collect($this->trackIndex())->pluck('name', 'slug')
+            ->merge((array) config('game-track-names-bg', []));
 
         $bestLaps = $userBests
             ->map(fn (int $lapMs, string $slug): array => [
@@ -317,6 +325,9 @@ class LeaderboardService
             'sim_version' => $simVersion,
             // С трейс → чака преиграване; без (стар клиент) → на доверие.
             'verify_status' => $trace !== null ? 'pending' : null,
+            // Only an admin gets here while the game is locked; the lap stops
+            // counting when it opens (GameLapRecord::scopeCounted).
+            'driven_locked' => $this->access->isAnnounced(),
         ]);
 
         if ($trace !== null) {

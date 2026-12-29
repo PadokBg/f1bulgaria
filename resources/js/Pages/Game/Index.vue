@@ -20,6 +20,7 @@ export { hotlapToastText, reactionText } from '@/game/lapTargets.js';
 <script setup>
 import PublicLayout from '@/Layouts/PublicLayout.vue';
 import GameLobbyHero from '@/Components/Game/GameLobbyHero.vue';
+import GameLockNotice from '@/Components/Game/GameLockNotice.vue';
 import GameBoardEmpty from '@/Components/Game/GameBoardEmpty.vue';
 import GameTrackCard from '@/Components/Game/GameTrackCard.vue';
 import GameFailurePanel from '@/Components/Game/GameFailurePanel.vue';
@@ -53,7 +54,7 @@ import { createNaturePrefetcher, natureFilesFor, peekQuality } from '@/game/natu
 import {
     FRAME_STALL_MS, IMPORT_IDLE_TIMEOUT_MS, LOAD_BAR_START, LOAD_IDLE_TIMEOUT_MS, LOW_POWER_FRAME_STALL_MS, WATCHDOG_INTERVAL_MS,
     advanceLoadBar, decideRecovery, initialRecoveryState, isFrameStalled, isLateCheck, isLoadStalled, isRepeatLoss,
-    rebuildDuration, rebuildResume,
+    rebuildDuration, rebuildResume, stalledLoad,
 } from '@/game/recoveryPolicy.js';
 import { createSessionTracker, firstMinuteData, loadNumbers, sendGameVisit, sendSessionEvents, sessionDeviceContext } from '@/game/sessionTracker.js';
 import { probeWebGL, watchContextCreation, withCreationResult } from '@/game/webglProbe.js';
@@ -62,7 +63,8 @@ import { shouldCaptureGameKey } from '@/game/keyboard.js';
 import { ONBOARD_STYLE_MODES, ONBOARD_STYLES, defaultOnboardStyle } from '@/game/onboardStyle.js';
 import { createTouchControls, liveTouchControls } from '@/game/touchControls.js';
 import { createTiltSteer } from '@/game/tiltSteer.js';
-import { clearPendingRun, readPendingRun, stashPendingRun } from '@/composables/usePendingGameRun.js';
+import { needsSignIn, pendingRunMs, pendingRuns, refusedForGood, sendPendingRuns, stashPendingRun } from '@/composables/usePendingGameRun.js';
+import { isInAppBrowser } from '@/utils/inAppBrowser';
 import { usePage } from '@inertiajs/vue3';
 import { Teleport, computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue';
 
@@ -253,15 +255,10 @@ const promoStreetFirstRun = computed(() => compactPreStart.value && isMobile.val
 // shares refused. An intent:// link opens the same page in Chrome; without
 // Chrome the fallback URL keeps the player where they are. Read on the
 // client only (onMounted).
-// A copy of the union of app/Support/InAppBrowser.php PATTERNS (what the
-// sessions and visits record as in_app): change both together, or the chip
-// and the analytics disagree about who is in a webview. To be replaced by a
-// page prop from InAppBrowser::detect() (GameController).
-const IN_APP_BROWSER = /\bInstagram\b|FBAN\/|FBAV\/|FB_IAB\/|FBIOS|FB4A|MessengerLite|Telegram-Android|\bViber\b|musical_ly|BytedanceWebview|\bTikTok\b/i;
 const chromeIntentUrl = ref(null);
 onMounted(() => {
     const agent = String(window.navigator.userAgent ?? '');
-    if (/Android/i.test(agent) && IN_APP_BROWSER.test(agent)) {
+    if (/Android/i.test(agent) && isInAppBrowser(agent)) {
         const { host, pathname, search, href } = window.location;
         chromeIntentUrl.value = `intent://${host}${pathname}${search}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(href)};end`;
     }
@@ -2218,13 +2215,16 @@ const resultTab = ref('times'); // 'times' | 'analysis'
 const analysis = shallowRef(null); // Game.getLapAnalysis() за последната обиколка
 const displayedLapMs = ref(null); // count-up на времето в резултатния екран
 let countUpId = 0;
-// Гост на финала: каква позиция би било времето му и дали е заделено за след вход.
+// Гост на финала: каква позиция би било времето му и кое време чака входа му:
+// това, или по-доброто му отпреди (stashPendingRun; null: нищо не е запазено).
 const guestPreview = ref(null); // { rank, ranked_users, leader_ms, gap_ms, purple_lap }
-const guestSaveKept = ref(false);
-// Съдбата на заделената обиколка след връщане от вход: 'saving' | 'saved' | 'failed'.
-const restoreState = ref(null);
-const restoredKind = ref(null); // 'lap' | 'race'
-const restoredMeta = ref(null);
+const guestSaveKept = ref(null);
+// The runs that wait in this browser for the server (usePendingGameRun.js),
+// and what became of them: { saving: how many }, then sendPendingRuns' outcome.
+const waitingRuns = shallowRef([]);
+const restored = shallowRef(null);
+// The server answered that the session is over: authUser is only what the page was drawn with.
+const signedOut = ref(false);
 
 const fetchLeaderboard = async (slug, loadRun) => {
     const isCurrent = () => loadRun === gameLoadRun && selectedTrack.value?.slug === slug;
@@ -2371,6 +2371,25 @@ const offerGuestSave = async (res) => {
     }
 };
 
+/**
+ * A signed-in player's run that did not reach the server waits here, under his
+ * id, and goes out from the lobby (submitPendingRuns).
+ *
+ * @returns {string|null} What he reads: which time waits, and what sends it; null when nothing does
+ */
+const keepUnsentRun = (error, kind, payload) => {
+    signedOut.value = needsSignIn(error);
+    const run = { kind, track: payload.track, sim_version: payload.sim_version, payload };
+    const keptMs = refusedForGood(error) ? null : stashPendingRun(run, authUser.value?.id ?? null);
+    if (keptMs === null) {
+        return null;
+    }
+    return [
+        keptMs < pendingRunMs(run) ? `Времето не е записано. Тук пазим по-бързото ти: ${formatMs(keptMs)}.` : 'Времето още не е записано, но го пазим тук.',
+        signedOut.value ? 'Вече не си вписан: влез отново и ще го запишем.' : 'Презареди страницата и ще го изпратим.',
+    ].join(' ');
+};
+
 const submitLap = async (res) => {
     if (!selectedTrack.value) {
         return;
@@ -2384,15 +2403,17 @@ const submitLap = async (res) => {
     submitting.value = true;
     submitError.value = null;
 
+    const payload = {
+        track: submittedSlug,
+        lap_ms: res.lapMs,
+        sectors: res.sectorsMs,
+        // Записът на входа — сървърът преиграва обиколката и я потвърждава.
+        trace: res.trace,
+        sim_version: res.simVersion,
+    };
+
     try {
-        const { data } = await window.axios.post('/game/lap', {
-            track: submittedSlug,
-            lap_ms: res.lapMs,
-            sectors: res.sectorsMs,
-            // Записът на входа — сървърът преиграва обиколката и я потвърждава.
-            trace: res.trace,
-            sim_version: res.simVersion,
-        });
+        const { data } = await window.axios.post('/game/lap', payload);
         sessionTracker.record('lap_submitted', { save_status: 'pending' }, recordedAttempt);
         // Every accepted lap is on the board (pending counts): the track is
         // not free any more, whichever track the page shows now.
@@ -2408,9 +2429,9 @@ const submitLap = async (res) => {
         leaderboard.value = data.top ?? leaderboard.value;
     } catch (e) {
         sessionTracker.record('lap_save_failed', { save_status: 'failure', error_code: e?.response?.status === 422 ? 'validation_failed' : 'request_failed' }, recordedAttempt);
+        const kept = keepUnsentRun(e, 'lap', payload);
         if (selectedTrack.value?.slug === submittedSlug) {
-            submitError.value =
-                e?.response?.data?.message ?? 'Времето не се записа. Опитай пак.';
+            submitError.value = kept ?? (e?.response?.data?.message || 'Времето не се записа. Опитай пак.');
             // Without the result dialog (a hotlap, or the player has left it) a word on the stage says it.
             if (result.value === null) {
                 showStageNote(submitError.value, 5000);
@@ -2432,64 +2453,88 @@ const clearResult = () => {
     analysis.value = null;
     displayedLapMs.value = null;
     guestPreview.value = null;
-    guestSaveKept.value = false;
+    guestSaveKept.value = null;
 };
 
 /**
- * Връщане от вход: заделената обиколка отива в класацията сама.
- *
- * Минава през същия `/game/lap` със същия трейс, значи и през същото сървърно
- * преиграване — заделянето не дава на никого доверие, което иначе не би имал.
+ * What waits in this browser goes to the boards by itself: when the page opens
+ * (a guest is back from signing in, a player has reloaded) and when the player
+ * is back in the lobby. With nobody signed in the lobby says what waits.
  */
-const submitPendingRun = async () => {
-    if (!authUser.value) {
+const submitPendingRuns = async () => {
+    if (restored.value?.saving) {
         return;
     }
 
-    const pending = readPendingRun({ simVersion: props.simVersion });
-
-    if (pending === null) {
+    const userId = authUser.value?.id ?? null;
+    waitingRuns.value = pendingRuns({ userId, simVersion: props.simVersion, raceVersion: props.raceVersion });
+    if (userId === null || waitingRuns.value.length === 0) {
         return;
     }
 
-    // Състезанието носи и своя версия — вдигнатият RACE_VERSION нулира
-    // класацията „Състезание" и заделеният бег вече не важи.
-    if (pending.kind === 'race' && pending.payload?.race_version !== props.raceVersion) {
-        clearPendingRun();
+    restored.value = { saving: waitingRuns.value.length };
+    const outcome = await sendPendingRuns(waitingRuns.value, (url, payload) => window.axios.post(url, payload));
+    restored.value = outcome;
+    waitingRuns.value = outcome.waiting;
+    signedOut.value = outcome.signedOut;
 
-        return;
-    }
-
-    restoreState.value = 'saving';
-    restoredKind.value = pending.kind;
-
-    try {
-        const { data } = await window.axios.post(
-            pending.kind === 'race' ? '/game/race' : '/game/lap',
-            pending.payload,
-        );
-
-        restoredMeta.value = data;
-        restoreState.value = 'saved';
-        clearPendingRun();
-        if (pending.kind === 'lap') {
-            claimFreeTrack(pending.track);
-        }
-
+    for (const { run, data } of outcome.saved.filter(({ run: { kind } }) => kind === 'lap')) {
+        claimFreeTrack(run.track);
         // Класацията на екрана още е отпреди вписването.
-        if (pending.kind === 'lap' && selectedTrack.value?.slug === pending.track) {
+        if (selectedTrack.value?.slug === run.track) {
             bests.value = data.bests ?? bests.value;
             userBests.value = data.user_bests ?? userBests.value;
             leaderboard.value = data.top ?? leaderboard.value;
         }
-    } catch {
-        restoreState.value = 'failed';
-        // Изхвърляме го: сървърът го е отказал и повторният опит ще даде същото.
-        clearPendingRun();
     }
 };
 
-onMounted(submitPendingRun);
+onMounted(submitPendingRuns);
+watch(selectedTrack, (track) => {
+    if (track === null) {
+        submitPendingRuns();
+    } else if (!restored.value?.saving) {
+        // Read in the lobby once: the next lap may change the place it names.
+        restored.value = null;
+    }
+});
+
+const runTrack = (run) => trackNameBg({ slug: run.track, name: run.track });
+const runName = (run) => (run.kind === 'race' ? `състезание на ${runTrack(run)}` : runTrack(run));
+
+/** What the lobby says about them, a line for each: { text, good, signIn: the text of the link to the sign-in }. */
+const runNotes = computed(() => {
+    const { saving = 0, saved = [], refused = [] } = restored.value ?? {};
+    if (saving > 0) {
+        return [{ text: saving > 1 ? 'Записваме времената ти…' : 'Записваме времето ти…', good: true }];
+    }
+
+    const notes = [];
+    if (saved.length === 1) {
+        const [{ run, data }] = saved;
+        notes.push({ text: `Готово — ${run.kind === 'race' ? 'състезанието' : 'времето'} ти на ${runTrack(run)} е в класацията. Позиция №${data.rank}.`, good: true });
+    } else if (saved.length > 1) {
+        notes.push({ text: `Готово — времената ти са в класацията: ${saved.map(({ run, data }) => `${runName(run)} (№${data.rank})`).join(', ')}.`, good: true });
+    }
+    for (const { run, message } of refused) {
+        notes.push({ text: `Не се записа: ${runName(run)}. ${message || 'Карай пак — вече си вписан и новото време ще влезе в класацията.'}` });
+    }
+    const waiting = waitingRuns.value;
+    if (waiting.length > 0) {
+        const them = waiting.length > 1 ? 'ги' : 'го';
+        const signIn = authUser.value === null || signedOut.value;
+        notes.push({
+            text: [
+                `${waiting.length > 1 ? 'Незаписани времена' : 'Незаписано време'}: ${waiting.map((run) => `${runName(run)} (${formatMs(pendingRunMs(run))})`).join(', ')}.`,
+                // Not whoever signs in next: on a shared computer it may be somebody else.
+                ...(signIn && waiting.some((run) => run.user_id !== null) ? [`Пазим ${them} за профила, който ${them} е направил.`] : []),
+                ...(signIn ? [] : [`Презареди страницата и ще ${them} изпратим.`]),
+            ].join(' '),
+            signIn: signIn && `Влез и ще ${them} запишем`,
+        });
+    }
+    return notes;
+});
 
 /**
  * The rebuild a lost context left pending under the result (actOnFailure):
@@ -2615,6 +2660,11 @@ const takePhoto = async () => {
         const blob = await game.value.capturePhoto({ burnIn: clipBurnIn() });
         if (blob) {
             recordVisitOnce('photo');
+            // As for a clip: an Android in-app browser drops the download without a word.
+            if (chromeIntentUrl.value && !navigator.canShare) {
+                showStageNote('Снимката се сваля и споделя от Chrome.', 8000, true);
+                return;
+            }
             // A phone shares it; a desktop saves it (W4.9: Windows' share
             // flyout is no place for a photo).
             if (isMobile.value) {
@@ -3047,20 +3097,22 @@ const submitRace = async (outcome, trace) => {
     raceSubmitting.value = true;
     raceSubmitError.value = null;
 
+    const payload = {
+        track: selectedTrack.value.slug,
+        race_ms: outcome.raceMs,
+        penalties: outcome.penalties,
+        position: outcome.position,
+        // Записът на входа — сървърът преиграва цялото състезание.
+        trace,
+        sim_version: outcome.simVersion,
+        race_version: outcome.raceVersion,
+        // The board (W3.4): the server checks both against the replay.
+        level: outcome.level,
+        laps: outcome.laps,
+    };
+
     try {
-        const { data } = await window.axios.post('/game/race', {
-            track: selectedTrack.value.slug,
-            race_ms: outcome.raceMs,
-            penalties: outcome.penalties,
-            position: outcome.position,
-            // Записът на входа — сървърът преиграва цялото състезание.
-            trace,
-            sim_version: outcome.simVersion,
-            race_version: outcome.raceVersion,
-            // The board (W3.4): the server checks both against the replay.
-            level: outcome.level,
-            laps: outcome.laps,
-        });
+        const { data } = await window.axios.post('/game/race', payload);
         sessionTracker.record('lap_submitted', { save_status: 'pending' }, recordedAttempt);
 
         if (run === raceSubmitRun) {
@@ -3068,8 +3120,9 @@ const submitRace = async (outcome, trace) => {
         }
     } catch (e) {
         sessionTracker.record('lap_save_failed', { save_status: 'failure', error_code: e?.response?.status === 422 ? 'validation_failed' : 'request_failed' }, recordedAttempt);
+        const kept = keepUnsentRun(e, 'race', payload);
         if (run === raceSubmitRun) {
-            raceSubmitError.value = e?.response?.data?.message ?? 'Времето не се записа.';
+            raceSubmitError.value = kept ?? (e?.response?.data?.message || 'Времето не се записа.');
         }
     } finally {
         if (run === raceSubmitRun) {
@@ -3577,8 +3630,11 @@ const visorStyle = computed(() => {
     return { opacity: Math.round((0.67 + 0.33 * speedRatio.value) * scale * 100) / 100 };
 });
 
+// The place this very lap has won: the server's rank is the player's, by his
+// best lap, so a slower lap has none (no trophy, no № on the shared picture).
+const resultRank = computed(() => (resultMeta.value?.personal_best ? resultMeta.value.rank : null));
 // Първо място в класацията на пистата (от всички потребители) → трофей.
-const isFirstPlace = computed(() => resultMeta.value?.rank === 1);
+const isFirstPlace = computed(() => resultRank.value === 1);
 
 // Заглавието на таймера: стартова процедура / обиколка x/y / квалификация.
 const timerLabel = computed(() => {
@@ -3985,8 +4041,9 @@ const watchdogTick = () => {
     const loadLimitMs = loadWatch?.importPending ? IMPORT_IDLE_TIMEOUT_MS : LOAD_IDLE_TIMEOUT_MS;
     if (loadWatch && isLoadStalled({ now, lastProgressAt: loadWatch.lastProgressAt, visibleSince, previousCheckAt, visible, thresholdMs: loadLimitMs })) {
         const { reject } = loadWatch;
+        const { reason, detail } = stalledLoad(loadStage, loadBar.value.phase);
         loadWatch = null;
-        reject(loadStage === 'warmup' ? tagFailure('warmup_failed', undefined, 'warmup_timeout') : tagFailure('unknown', undefined, 'load_timeout'));
+        reject(tagFailure(reason, undefined, detail));
         return;
     }
     const instance = game.value;
@@ -4485,7 +4542,9 @@ const requestMobileLandscape = () => {
     let fullscreenRequest = null;
 
     try {
-        if (!document.fullscreenElement && typeof container?.requestFullscreen === 'function') {
+        // Not on an iPad (the only phone or tablet that says „Mac“ and has the request): Safari lays its own close
+        // button over the clock and the steering, a swipe down ends the full screen, and quick thumbs pass for typing.
+        if (!document.fullscreenElement && typeof container?.requestFullscreen === 'function' && !/Mac/.test(navigator.userAgent)) {
             fullscreenRequest = container.requestFullscreen().catch(() => null);
             fullscreenRequest.then(() => {
                 if (!stillActive()) {
@@ -4982,6 +5041,18 @@ watch(activeDialog, async (current, previous) => {
         focusDialog(current);
     }
 }, { flush: 'post' });
+
+// The pre-start opens while the game loads, with the focus on „Отказ“. Once
+// „Карай“ can be pressed the focus goes there, unless the player has moved it:
+// Enter after the wait would otherwise close the game.
+const focusReadyStart = async (isLoading) => {
+    if (isLoading || activeDialog.value !== 'prestart' || document.activeElement !== preStartCancel.value) {
+        return;
+    }
+    await nextTick();
+    focusDialog('prestart');
+};
+watch(loading, focusReadyStart);
 
 onMounted(() => document.addEventListener('keydown', onDialogKeydown, true));
 onBeforeUnmount(() => {
@@ -5737,9 +5808,9 @@ provide('padok-game-page', {
     analysis, bests, copiedChallenge, copyChallenge, displayedLapMs, duelFromBoard, duelLinkManual, formatSectorMs,
     guestPreview, guestSaveKept, invalidReason, isFirstPlace, lapState, lapTextClass, leaderboard, newLap, result,
     resultBoardOthers, resultCta, resultDeltaPb, resultDeltaRecord, resultDialog, resultFirstOnThinBoard, resultGuestLead,
-    resultMeta, resultSectorStates, resultShareLead, resultTab, resultTarget, resultTargetLine,
+    resultMeta, resultRank, resultSectorStates, resultShareLead, resultTab, resultTarget, resultTargetLine,
     resultThinBoard, resultThinFirst, shareContext,
-    sectorCellClass, sectorTextClass, shareRivalId, submitError, submitting, unofficialLine,
+    sectorCellClass, sectorTextClass, shareRivalId, signedOut, submitError, submitting, unofficialLine,
     // The podium
     classificationTime, newRace, podiumCta, podiumDialog, podiumGapLine, raceGuestLead, raceHasTrace, raceMeta,
     raceResult, raceShareLead, raceSubmitError, raceSubmitting, raceTotalLaps, shareRaceRivalId,
@@ -5776,26 +5847,24 @@ provide('padok-game-page', {
 
 <template>
     <PublicLayout>
+        <GameLockNotice v-if="page.props.gameLock" :date-label="page.props.gameLock.dateLabel" />
         <!--
             Връщане от вход със заделен бег: човекът трябва веднага да види, че
             времето, заради което се е регистрирал, е стигнало до класацията.
+            And with nobody signed in: that a time waits here, and the way in.
         -->
-        <div v-if="restoreState" class="mx-auto max-w-6xl px-4 pt-6" role="status">
-            <div
+        <div v-if="!selectedTrack && runNotes.length" class="mx-auto max-w-6xl space-y-2 px-4 pt-6" role="status">
+            <p
+                v-for="note in runNotes"
+                :key="note.text"
                 class="rounded-xl border px-4 py-3 text-sm"
-                :class="restoreState === 'failed'
-                    ? 'border-amber-900/50 bg-amber-950/30 text-amber-300'
-                    : 'border-emerald-900/50 bg-emerald-950/30 text-emerald-300'"
+                :class="note.good
+                    ? 'border-emerald-900/50 bg-emerald-950/30 text-emerald-300'
+                    : 'border-amber-900/50 bg-amber-950/30 text-amber-300'"
             >
-                <span v-if="restoreState === 'saving'">Записваме времето ти…</span>
-                <span v-else-if="restoreState === 'saved'">
-                    Готово — {{ restoredKind === 'race' ? 'състезанието ти е' : 'времето ти е' }} в класацията.
-                    <template v-if="restoredMeta?.rank">Позиция №{{ restoredMeta.rank }}.</template>
-                </span>
-                <span v-else>
-                    Времето не се записа. Покарай още една обиколка — вече си вписан и тя ще влезе в класацията.
-                </span>
-            </div>
+                {{ note.text }}
+                <a v-if="note.signIn" href="/game/save-lap" class="font-bold text-white underline underline-offset-4">{{ note.signIn }} →</a>
+            </p>
         </div>
 
         <!--
@@ -5803,11 +5872,13 @@ provide('padok-game-page', {
             <body>, so it is seen wherever the page is scrolled. The recovery
             line tells the player what the game is doing on its own while it
             loads from the catalogue; the pre-start screen shows it in its footer.
+            The condition stands on the Teleport, not inside it: a Teleport in the
+            first drawing has no place in the server's HTML, and Vue then takes the
+            whole #app off the page (lobby-components-selftest guards it).
         -->
         <GameFailurePanel v-if="failure" :failure="failure" :details="failureDetails" @action="onFailureAction" />
-        <Teleport to="body">
+        <Teleport v-if="recoveryNotice && !failure && !preStart && !stageRecovering" to="body">
             <p
-                v-if="recoveryNotice && !failure && !preStart && !stageRecovering"
                 role="status"
                 class="fixed left-1/2 top-4 z-[110] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-white/10 bg-zinc-900/95 px-4 py-2 text-center text-sm text-zinc-100 shadow-xl"
             >
@@ -6860,7 +6931,8 @@ provide('padok-game-page', {
                         <!-- Live FOV while the cockpit is on screen (the pre-start
                              dialog shows the TV camera). After a mouse drag focus
                              returns to the game, or the arrow keys would move the
-                             slider (shouldCaptureGameKey skips inputs). -->
+                             slider (shouldCaptureGameKey skips inputs). The volume
+                             and „Графика“ give it back too. -->
                         <label
                             v-if="cockpitView && gameApi.onboardFov"
                             class="flex items-center gap-1.5 px-1 text-[11px] text-zinc-400"
@@ -6901,6 +6973,7 @@ provide('padok-game-page', {
                             aria-label="Сила на звука"
                             :aria-valuetext="settings.muted ? 'Без звук' : undefined"
                             @input="setVolume(Number($event.target.value))"
+                            @pointerup="$event.target.blur()"
                         />
                         <label class="flex items-center gap-1 text-[11px] text-zinc-400">
                             <span class="sr-only">Графика</span>
@@ -6908,7 +6981,7 @@ provide('padok-game-page', {
                                 :value="settings.quality"
                                 class="rounded border-0 bg-zinc-900/80 py-1 pl-2 pr-6 text-[11px] font-semibold text-zinc-200 focus:ring-1 focus:ring-[#e10600]"
                                 aria-label="Графика"
-                                @change="setQualityPreset($event.target.value)"
+                                @change="setQualityPreset($event.target.value); $event.target.blur()"
                             >
                                 <option v-for="opt in QUALITY_OPTIONS" :key="opt.v" :value="opt.v">{{ opt.l }}</option>
                             </select>
@@ -7985,6 +8058,29 @@ body .game-dialog-panel {
 @media (max-height: 620px) {
     body .game-dialog-panel {
         border-radius: 0.75rem;
+    }
+}
+
+/* A browser without dvh (Android 6 ends at Chrome 106) drops every height
+   written in it: the start, the result and the podium would grow past the
+   screen, „Карай“ with them, and the pads would shrink to their text. The
+   turned stage has its vw and vh lines and keeps them. */
+@supports not (height: 1dvh) {
+    .game-dialog-layer > .game-dialog-panel {
+        max-height: 100%;
+    }
+
+    .mobile-pedal-button,
+    .steer-half {
+        height: clamp(3.75rem, 20vh, 5rem);
+    }
+
+    .mobile-recenter {
+        min-height: clamp(3.75rem, 20vh, 5rem);
+    }
+
+    .game-stage-mobile .hud-offer {
+        bottom: calc(max(0.75rem, var(--safe-bottom)) + clamp(3.75rem, 20vh, 5rem) + 0.75rem);
     }
 }
 

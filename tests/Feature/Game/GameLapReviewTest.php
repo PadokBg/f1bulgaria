@@ -177,8 +177,18 @@ it('след „Отхвърли“ рекордът чака, докато по
     'pending' => [['verify_status' => 'pending']],
     // A closure: now() needs the app, which is not there when Pest reads the datasets.
     'another lap in review' => [fn (): array => ['verify_status' => 'review', 'review_reason' => 'fast_bot', 'flagged_at' => now()]],
-    'error' => [['verify_status' => 'error']],
 ]);
+
+it('обиколка, която не успяхме да преиграем, не държи рекорда', function () {
+    $bot = GameLapRecord::factory()->inReview()->create(['track_slug' => 'monza', 'lap_ms' => 90000]);
+    $unverified = GameLapRecord::factory()->create(['track_slug' => 'monza', 'lap_ms' => 63000, 'verify_status' => 'error']);
+    $honest = GameLapRecord::factory()->verified()->create(['track_slug' => 'monza', 'lap_ms' => 95000]);
+
+    app(GameLapReviewService::class)->reject($bot);
+
+    expect($honest->user->badges()->pluck('slug')->all())->toBe(['game-track-record'])
+        ->and($unverified->user->badges()->count())->toBe(0);
+});
 
 it('решава само веднъж, когато кликът и автоматичното одобрение съвпаднат', function () {
     $reviews = app(GameLapReviewService::class);

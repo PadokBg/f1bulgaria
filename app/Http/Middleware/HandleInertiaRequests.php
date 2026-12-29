@@ -2,7 +2,10 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Badge;
+use App\Services\Badges\BadgeService;
 use App\Services\Feedback\SurveyPromptService;
+use App\Services\Game\GameAccess;
 use App\Services\LiveTiming\LiveWindowService;
 use App\Support\Seo;
 use Illuminate\Http\Request;
@@ -47,7 +50,12 @@ class HandleInertiaRequests extends Middleware
             'predictionScoring' => fn () => config('predictions.scoring'),
             // mcp_ops е сървърен флаг (скрит админ endpoint) — няма какво да
             // прави в навигацията, а издава, че такъв рут съществува.
-            'features' => fn () => Arr::except(config('features'), ['mcp_ops']),
+            // `game` тук значи „/game има страница“ (играта или съобщението,
+            // че идва): „Игра“ остава в менюто и докато е заключена.
+            'features' => fn () => [
+                ...Arr::except(config('features'), ['mcp_ops', 'game_opens_at']),
+                'game' => app(GameAccess::class)->hasPage(),
+            ],
             // Тече ли сесия в момента (по разписание, кеш 60 сек) — линкът
             // „На живо" в навигацията се показва само тогава: постоянен
             // „На живо" в менюто в сряда обучава хората, че лъже.
@@ -59,11 +67,14 @@ class HandleInertiaRequests extends Middleware
             'seoTitle' => fn () => app(Seo::class)->resolvedTitle(),
             // Невидени значки → поздравителен тост (BadgeAwardToast). Празен
             // масив за гост и за всеки без нови — една лека pivot заявка на
-            // Inertia отговор, само за влезли.
+            // Inertia отговор, само за влезли. Значка на играта, която профилът
+            // още крие, чака отварянето: тостът не сочи към нещо невидимо.
             'newBadges' => fn () => $request->user()
                 ?->badges()
                 ->wherePivotNull('seen_at')
                 ->get()
+                ->reject(fn (Badge $badge): bool => BadgeService::isGameBadge($badge->slug)
+                    && ! app(GameAccess::class)->isOpenToViewer())
                 ->map(fn ($badge) => [
                     'slug' => $badge->slug,
                     'name' => $badge->name,

@@ -19,9 +19,9 @@ const {
     focusDialog, forcedLandscape, formatMs, formatSectorMs, guestPreview, guestSaveKept,
     invalidReason, isFirstPlace, lapState, lapTextClass, leaderboard, newLap, onShared, openGameFeedback, quit, replaying,
     result, resultBoardOthers, resultCta, resultDeltaPb, resultDeltaRecord, resultDialog, resultFirstOnThinBoard,
-    resultGuestLead, resultMeta, resultSectorStates, resultShareLead, resultTab, resultTarget,
+    resultGuestLead, resultMeta, resultRank, resultSectorStates, resultShareLead, resultTab, resultTarget,
     resultTargetLine, resultThinBoard, resultThinFirst,
-    sectorCellClass, sectorTextClass, selectedTrack, shareRivalId, startReplay, submitError, submitting, trackNameBg,
+    sectorCellClass, sectorTextClass, selectedTrack, shareRivalId, signedOut, startReplay, submitError, submitting, trackNameBg,
     trackOutline, unofficialLine,
     // W3.6 / W3.7: Чичо Падок and the best before this lap; the one-time „Ръчна газ“ question
     answerThrottleQuestion, OFFICIAL_GHOST_NAME, officialTargetHere, resultTierBeforeMs, throttleQuestion,
@@ -368,6 +368,11 @@ onMounted(() => {
                     </div>
                     <div v-if="submitError" class="mt-3 text-center text-xs text-red-400" role="alert">
                         {{ submitError }}
+                        <a
+                            v-if="signedOut"
+                            href="/game/save-lap"
+                            class="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-red-300 underline decoration-red-400/40 underline-offset-4 hover:text-red-200"
+                        >Вход</a>
                     </div>
                     <!--
                         Гост с чисто време: показваме каква позиция е
@@ -387,7 +392,10 @@ onMounted(() => {
                         v-if="result.valid && !authUser"
                         class="mt-3 rounded-xl border border-[#e10600]/40 bg-[#e10600]/10 px-3 py-3 text-center"
                     >
-                        <p v-if="guestSaveKept" class="text-xs text-zinc-300">
+                        <p v-if="guestSaveKept && guestSaveKept < result.lapMs" class="text-xs text-zinc-300">
+                            Тук пазим по-бързото ти време на тази писта: {{ formatMs(guestSaveKept) }}. Регистрирай се и то влиза в класацията само.
+                        </p>
+                        <p v-else-if="guestSaveKept" class="text-xs text-zinc-300">
                             Регистрирай се и те връщаме тук — времето влиза в класацията само. Пазим го 24 часа.
                         </p>
                         <p v-else class="text-xs text-zinc-300">
@@ -428,7 +436,7 @@ onMounted(() => {
                     :lap-ms="result.lapMs"
                     :sectors-ms="result.sectorsMs"
                     :state="lapState"
-                    :rank="resultMeta?.rank ?? null"
+                    :rank="resultRank"
                     :unofficial="!result.valid || !authUser"
                     :rival-user-id="shareRivalId"
                     :player-name="authUser?.name ?? null"
@@ -528,7 +536,7 @@ onMounted(() => {
                         :href="route('register', { src: 'game' })"
                         class="inline-flex min-h-11 grow basis-44 items-center justify-center rounded-xl bg-[#e10600] px-3 py-1 text-center text-sm font-bold uppercase leading-tight tracking-wide text-white transition hover:bg-[#ff0800]"
                     >
-                        Регистрирай се и запази времето
+                        {{ guestSaveKept ? 'Регистрирай се и запази времето' : 'Регистрирай се' }}
                     </a>
                     <button
                         ref="resultCta"

@@ -1298,7 +1298,10 @@ it('чънкът на страницата /game остава под таван�
     // raw) on W5's landing build. The ceilings, 80 000 / 265 000 until then,
     // are that build + 3 %, rounded up to the byte (LD-A22.3). W6 and W7 (the
     // one share entry, the tabs, the comma, the signals beside the road) left
-    // it at 71 945 B (217 905 raw); the same rule.
+    // it at 71 945 B (217 905 raw); the same rule. The release of 30.12.2026
+    // (the nature's early files, the lock's notice, a lap that waits for the
+    // network, the longer credits) is 74 381 B (224 037 raw) with the
+    // packages of origin/main; the same rule again.
     $buildDir = rtrim((string) (getenv('GAME_BUILD_DIR') ?: public_path('build')), '/\\');
     $manifestPath = $buildDir.'/manifest.json';
     if (! is_file($manifestPath)) {
@@ -1312,8 +1315,8 @@ it('чънкът на страницата /game остава под таван�
     $raw = strlen($source);
     $gzip = strlen((string) gzencode($source, 9));
 
-    expect($gzip)->toBeLessThanOrEqual(74_104, "the /game page chunk is {$gzip} B gzip (ceiling 74 104)")
-        ->and($raw)->toBeLessThanOrEqual(224_443, "the /game page chunk is {$raw} B raw (ceiling 224 443)");
+    expect($gzip)->toBeLessThanOrEqual(76_613, "the /game page chunk is {$gzip} B gzip (ceiling 76 613)")
+        ->and($raw)->toBeLessThanOrEqual(230_759, "the /game page chunk is {$raw} B raw (ceiling 230 759)");
 
     // Step 7 W6: the circuits' looks are the page's too (the lobby reads them): 4 887 / 23 290 B + 3 %.
     // W7N: a word a circuit for its nature, its city and its stands, 5 474 / 25 135 B; the same rule.
@@ -1716,8 +1719,10 @@ it('гостът с чисто време може и да се регистри
     $page = gamePageSource();
 
     // Both guest saves (lap and race) keep the login path through
-    // /game/save-lap and offer registration with src=game beside it.
-    expect(substr_count($page, 'href="/game/save-lap"'))->toBe(2)
+    // /game/save-lap and offer registration with src=game beside it. The same
+    // path stands beside the words for an ended session (both dialogs), and
+    // in the lobby's line for what waits here.
+    expect(substr_count($page, 'href="/game/save-lap"'))->toBe(5)
         ->and(substr_count($page, ":href=\"route('register', { src: 'game' })\""))->toBe(2)
         // Both notes promise the way back and the automatic save (growth plan
         // §2.11); the old „при следващото отваряне“ hedge (X34) is gone.
@@ -2044,7 +2049,7 @@ it('пистата престава да е „свободна“, щом ст�
     // never sits next to „…още е свободно“.
     expect($page)->toMatch('/const isFreeTrack = \(track\) => Boolean\(track\)\s*&& props\.freeTracks\.includes\(track\.slug\)\s*&& !claimedTracks\.value\.includes\(track\.slug\);/')
         ->and($page)->toMatch("/sessionTracker\.record\('lap_submitted', \{ save_status: 'pending' \}, recordedAttempt\);\s*(?:\/\/[^\n]*\n\s*)*claimFreeTrack\(submittedSlug\);\s*if \(selectedTrack\.value\?\.slug !== submittedSlug\) \{/")
-        ->and($page)->toMatch("/restoreState\.value = 'saved';\s*clearPendingRun\(\);\s*if \(pending\.kind === 'lap'\) \{\s*claimFreeTrack\(pending\.track\);\s*\}/")
+        ->and($page)->toMatch("/for \(const \{ run, data \} of outcome\.saved\.filter\(\(\{ run: \{ kind \} \}\) => kind === 'lap'\)\) \{\s*claimFreeTrack\(run\.track\);/")
         // Both the lobby hero and the pre-start read the same check.
         ->and($page)->toContain(':guest-promise="freeTrackPromise(featuredTrack)"')
         ->and($page)->toContain('<p v-if="freeTrackPromise(selectedTrack)"')
@@ -2251,7 +2256,7 @@ it('гостът с валидна обиколка вижда „Регистр
     // body's save box is below the fold); „Нова обиколка“ steps back and keeps
     // the first focus, as after a signed-in PB.
     expect($page)->toContain('const resultGuestLead = computed(() => result.value?.valid === true && authUser.value === null);')
-        ->and($page)->toMatch('/<a\s*v-if="resultGuestLead"\s*:href="route\(\'register\', \{ src: \'game\' \}\)"\s*class="[^"]*bg-\[#e10600\][^"]*"\s*>\s*Регистрирай се и запази времето\s*<\/a>/')
+        ->and($page)->toMatch('/<a\s*v-if="resultGuestLead"\s*:href="route\(\'register\', \{ src: \'game\' \}\)"\s*class="[^"]*bg-\[#e10600\][^"]*"\s*>\s*\{\{ guestSaveKept \? \'Регистрирай се и запази времето\' : \'Регистрирай се\' \}\}\s*<\/a>/')
         // The box keeps the promise and the way in for an existing profile.
         ->and($page)->toMatch('/Вече имаш профил\?\s*<a\s*href="\/game\/save-lap"/')
         // The guest's place on the board sits with the time, on the first screen.
@@ -2499,6 +2504,7 @@ it('стъпка 7 W1: състезанието брои от обиколка 1
         ->and((string) file_get_contents(resource_path('js/game/clipRecorder.js')))->toContain("const CLIP_TYPES = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp9', 'video/webm'];")
         ->and($page)->toContain("const type = (blob.type || 'video/webm').split(';')[0];")
         ->and($page)->toContain("showStageNote('Клипът се сваля и споделя от Chrome.', 8000, true);")
+        ->and($page)->toMatch("/if \(chromeIntentUrl\.value && !navigator\.canShare\) \{\s*showStageNote\('Снимката се сваля и споделя от Chrome\.', 8000, true\);\s*return;/")
         ->and($page)->toContain('v-if="stageNoteChrome && chromeIntentUrl"')
         ->and(substr_count($page, ':disabled="replaying"'))->toBe(3)
         ->and($page)->toMatch('/if \(!instance\.lowPower\) \{\s*instance\.startAttract\(\);\s*\}/')
@@ -3364,4 +3370,20 @@ it('стъпка 7 W7.7: подсказките за кокпита казват
     expect($settings)->toContain("По-малко — {{ wheelFramingValue === 'full' ? 'по-едър път (воланът остава цял)' : 'по-едри волан и път' }}; повече — по-широка периферия.")
         ->and($settings)->toContain('<span class="block text-sm font-bold text-zinc-100">Ефекти по визьора</span>')
         ->and($settings)->toContain('<span class="block text-[11px] leading-snug text-zinc-400">Мръсотия, капки и смяна на фолиото.</span>');
+});
+
+it('браузър без dvh: диалозите остават в екрана, а педалите и воланът пазят височината си', function () {
+    $page = gamePageFile('Pages/Game/Index.vue');
+    $styles = substr($page, (int) strrpos($page, '<style>'));
+
+    expect(preg_match('/@supports not \(height: 1dvh\) \{(.*?)\n\}/s', $styles, $fallback))->toBe(1);
+
+    // Unscoped, so that it reaches the result, the podium and the steering pad as well.
+    expect($fallback[1])->toMatch('/\.game-dialog-layer > \.game-dialog-panel \{\s*max-height: 100%;/')
+        ->and($fallback[1])->toMatch('/\.mobile-pedal-button,\s*\.steer-half \{\s*height: clamp\(3\.75rem, 20vh, 5rem\);/')
+        ->and($fallback[1])->toMatch('/\.mobile-recenter \{\s*min-height: clamp\(3\.75rem, 20vh, 5rem\);/');
+    // Each of the three dialogs is a panel right inside its layer.
+    foreach (['Pages/Game/Index.vue', 'Components/Game/GameResultDialog.vue', 'Components/Game/GamePodiumDialog.vue'] as $file) {
+        expect(gamePageFile($file))->toMatch('/class="game-dialog-layer [^"]*"[^>]*>\s*<div\b[^>]*class="game-dialog-panel [^"]*max-h-\[calc\(100dvh-1rem\)\]/');
+    }
 });

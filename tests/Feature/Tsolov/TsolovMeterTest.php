@@ -136,3 +136,17 @@ it('брои оставащите кръгове по главните съст�
 
     $this->get('/')->assertInertia(fn (Assert $page) => $page->where('tsolov.rounds_left', 2));
 });
+
+it('пази последното му класиране, когато новият сезон още е празен', function () {
+    $finished = F2Season::create(['year' => 2026, 'is_current' => false]);
+    f2Driver($finished, 'gabriele-mini', 'Gabriele', 'Minì', 1, 231);
+    f2Driver($finished, 'nikola-tsolov', 'Nikola', 'Tsolov', 2, 220);
+    F2Season::create(['year' => 2027, 'is_current' => true]);
+
+    $this->get('/')->assertInertia(fn (Assert $page) => $page
+        ->where('tsolov.season', 2026)
+        ->where('tsolov.position', 2)
+        ->where('tsolov.rival.gap', 11)
+        ->where('tsolov.rounds_left', 0)
+        ->where('tsolov.next', null));
+});

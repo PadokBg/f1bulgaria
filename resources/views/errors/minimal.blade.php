@@ -31,7 +31,7 @@
                 color: #e10600;
                 font-variant-numeric: tabular-nums;
             }
-            .message { margin-top: 0.75rem; font-size: 1.125rem; color: #a1a1aa; }
+            .message { margin-top: 0.75rem; font-size: 1.125rem; font-weight: 400; color: #a1a1aa; }
             .home {
                 display: inline-block;
                 margin-top: 2.5rem;
@@ -80,7 +80,7 @@
         <main class="wrap" role="main">
             <div class="brand">Падок<span>.</span></div>
             <div class="code">@yield('code')</div>
-            <p class="message">@yield('message')</p>
+            <h1 class="message">@yield('message')</h1>
             <a class="home" href="/">← Към началото</a>
             @hasSection('links')
                 <p class="links-note">@yield('links-note')</p>

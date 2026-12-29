@@ -244,6 +244,24 @@ export function isLoadStalled({
     return idleLongerThan(now, [lastProgressAt, visibleSince], thresholdMs);
 }
 
+/** The phases of the load bar in which the graphics work; before them the game waits for its files. */
+const GRAPHICS_PHASES = Object.freeze(['compile', 'programs', 'frames']);
+
+/**
+ * What a stalled load is called. Silence in a graphics phase is a warm-up
+ * that hangs, and the rescue look may help it. Before that a file has not
+ * come: the player reads „Провери връзката“ and keeps his look.
+ *
+ * @param {string|null|undefined} stage The page's load stage
+ * @param {string|null|undefined} phase The load bar's phase
+ * @returns {{reason: string, detail: string}}
+ */
+export function stalledLoad(stage, phase) {
+    return stage === 'warmup' && GRAPHICS_PHASES.includes(phase)
+        ? { reason: 'warmup_failed', detail: 'warmup_timeout' }
+        : { reason: 'unknown', detail: 'load_timeout' };
+}
+
 /** The page's load bar before the first progress event (step 7 W5.3). */
 export const LOAD_BAR_START = Object.freeze({ scale: 0, indeterminate: false, phase: null });
 

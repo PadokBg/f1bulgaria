@@ -37,6 +37,9 @@ class Seo
 
     private ?string $canonical = null;
 
+    /** og:url when the shared address has a card of its own. */
+    private ?string $shareUrl = null;
+
     private ?string $publishedAt = null;
 
     private ?string $modifiedAt = null;
@@ -67,6 +70,7 @@ class Seo
         $this->imageAlt = null;
         $this->type = 'website';
         $this->canonical = null;
+        $this->shareUrl = null;
         $this->publishedAt = null;
         $this->modifiedAt = null;
         $this->schema = [];
@@ -149,6 +153,19 @@ class Seo
     public function canonical(?string $url): self
     {
         $this->canonical = $url;
+
+        return $this;
+    }
+
+    /**
+     * An og:url that differs from the canonical. Facebook and Messenger read
+     * the card from og:url, not from the shared link, so a link with a card of
+     * its own (/game?track=monza) has to name itself there. The search engines
+     * read rel=canonical, which stays one page. null: the canonical, as everywhere.
+     */
+    public function shareUrl(?string $url): self
+    {
+        $this->shareUrl = $url;
 
         return $this;
     }
@@ -260,6 +277,11 @@ class Seo
         $path = request()->getPathInfo();
 
         return rtrim((string) config('app.url'), '/').($path === '/' ? '' : $path);
+    }
+
+    public function resolvedShareUrl(): string
+    {
+        return $this->shareUrl ?? $this->resolvedCanonical();
     }
 
     public function publishedAt(): ?string

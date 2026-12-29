@@ -6,6 +6,7 @@ import InputError from '@/Components/InputError.vue';
 import InputLabel from '@/Components/InputLabel.vue';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
 import TextInput from '@/Components/TextInput.vue';
+import { focusFirstError } from '@/utils/focusFirstError';
 import { Link, useForm } from '@inertiajs/vue3';
 
 const props = defineProps({
@@ -26,6 +27,7 @@ const form = useForm({
 
 const submit = () => {
     form.post(route('register'), {
+        onError: focusFirstError,
         onFinish: () => form.reset('password', 'password_confirmation'),
     });
 };

@@ -111,13 +111,16 @@ const withHref = (item) => {
 
     return { ...item, href, active: pathOf(href) === currentPath.value };
 };
+// From the game's page the sign-in and the sign-up lead back to it, as the
+// result's own buttons do: a guest's lap waits there (usePendingGameRun.js).
+const onGamePage = page.component === 'Game/Index';
 const hrefs = {
     home: route('home'),
     search: route('search'),
     predictions: hasRoute('predictions.index') ? route('predictions.index') : null,
     profile: route('profile.edit'),
-    login: route('login'),
-    register: route('register'),
+    login: onGamePage ? '/game/save-lap' : route('login'),
+    register: route('register', onGamePage ? { src: 'game' } : {}),
     privacy: route('privacy'),
     terms: route('terms'),
     contact: route('contact'),

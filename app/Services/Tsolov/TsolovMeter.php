@@ -50,7 +50,9 @@ class TsolovMeter
      */
     private function build(): ?array
     {
-        $season = F2Season::query()->where('is_current', true)->first();
+        // Not the current season: from 1 January that one is new and empty, and
+        // the box would vanish together with his last place.
+        $season = F2Season::lastRanking(self::SLUG);
 
         if ($season === null) {
             return null;
@@ -78,6 +80,7 @@ class TsolovMeter
             ->first();
 
         return [
+            'season' => $season->year,
             'position' => $tsolov->position,
             'points' => (float) $tsolov->points,
             'leads' => $leads,

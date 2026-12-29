@@ -108,19 +108,16 @@ const countdownText = computed(() => {
 
 <template>
     <section class="overflow-hidden rounded-2xl bg-[#0a0a0a] text-white shadow-xl">
-        <div class="grid lg:grid-cols-2">
+        <!-- Without a circuit to draw (off season) the words take the whole width. -->
+        <div class="grid" :class="{ 'lg:grid-cols-2': trackSvg }">
             <!-- Писта -->
-            <div class="relative order-2 flex items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-black p-6 lg:order-1 lg:p-10">
+            <div v-if="trackSvg" class="relative order-2 flex items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-black p-6 lg:order-1 lg:p-10">
                 <div class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_30%_30%,rgba(225,6,0,0.18),transparent_60%)]" />
                 <div
-                    v-if="trackSvg"
                     aria-hidden="true"
                     class="relative w-full text-zinc-200 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-h-[24vh] [&_svg]:w-auto [&_svg]:max-w-full lg:[&_svg]:max-h-[50vh]"
                     v-html="trackSvg"
                 />
-                <div v-else class="relative flex h-44 w-full items-center justify-center rounded-lg border border-dashed border-zinc-700 text-zinc-500">
-                    <span class="text-sm">{{ hero.race?.circuit ?? 'Падок' }}</span>
-                </div>
             </div>
 
             <!-- Информация -->

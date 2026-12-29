@@ -18,6 +18,8 @@ const canOpenDriver = computed(() => hasRoute('drivers.show'));
 
 const props = defineProps({
     race: Object,
+    // „Лас Вегас, САЩ“; race.circuit and race.country are the English names.
+    place: { type: String, default: null },
     locked: Boolean,
     lockDeadline: String,
     userPrediction: Object,
@@ -41,6 +43,9 @@ const props = defineProps({
 const user = computed(() => usePage().props.auth?.user);
 const features = computed(() => usePage().props.features ?? {});
 
+// After the deadline there is nothing a guest could still sign up for in this round.
+const closedForGuest = computed(() => !user.value && (props.locked || props.race.finished));
+
 // По подразбиране последната проведена сесия — състезанието, ако го има,
 // иначе квалификацията. Тя е причината човек да отвори страницата.
 const selected = ref(props.classifications[props.classifications.length - 1]?.type ?? null);
@@ -61,7 +66,7 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
             <h1 class="mt-2 font-display text-2xl font-black sm:text-3xl">
                 <span class="text-red-600">Кръг {{ race.round }}</span> — {{ race.name_bg ?? race.name }}
             </h1>
-            <p class="text-zinc-500">{{ race.circuit }}, {{ race.country }}</p>
+            <p v-if="place" class="text-zinc-500">{{ place }}</p>
         </div>
 
         <div class="grid gap-6 lg:grid-cols-3">
@@ -69,9 +74,9 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
                 <section class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
                     <h2 class="mb-3 font-display text-lg font-bold text-white">Разписание <span class="text-xs font-normal text-zinc-500">(софийско време)</span></h2>
                     <ul class="divide-y divide-zinc-800 text-sm">
-                        <li v-for="s in race.sessions" :key="s.type" class="flex justify-between py-2">
+                        <li v-for="s in race.sessions" :key="s.type" class="flex justify-between gap-3 py-2">
                             <span class="text-zinc-400">{{ s.label }}</span>
-                            <span class="font-medium tabular-nums text-zinc-200">{{ s.scheduled_at_sofia ?? 'TBC' }}</span>
+                            <span class="whitespace-nowrap font-medium tabular-nums text-zinc-200">{{ s.scheduled_at_sofia ?? 'TBC' }}</span>
                         </li>
                     </ul>
                 </section>
@@ -109,18 +114,18 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
                     <table class="w-full whitespace-nowrap text-sm">
                         <thead class="bg-zinc-900/80 text-left text-xs uppercase tracking-wide text-zinc-500">
                             <tr>
-                                <th scope="col" class="w-14 px-4 py-2.5">Поз.</th>
-                                <th scope="col" class="px-4 py-2.5">Пилот</th>
-                                <th v-if="showsTime" scope="col" class="px-4 py-2.5 text-right">Време</th>
-                                <th v-if="showsPoints" scope="col" class="px-4 py-2.5 text-right">Точки</th>
+                                <th scope="col" class="w-10 px-2 py-2.5 sm:w-14 sm:px-4">Поз.</th>
+                                <th scope="col" class="px-2 py-2.5 sm:px-4">Пилот</th>
+                                <th v-if="showsTime" scope="col" class="px-2 py-2.5 text-right sm:px-4">Време</th>
+                                <th v-if="showsPoints" scope="col" class="px-2 py-2.5 text-right sm:px-4">Точки</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-zinc-800/60">
                             <tr v-for="(r, i) in active.rows" :key="`${active.type}-${r.slug ?? i}`" class="transition hover:bg-zinc-800/40">
-                                <td class="px-4 py-2.5 font-bold tabular-nums" :class="r.position ? 'text-zinc-200' : 'text-red-500'">
+                                <td class="px-2 py-2.5 font-bold tabular-nums sm:px-4" :class="r.position ? 'text-zinc-200' : 'text-red-500'">
                                     {{ r.position ?? (r.dnf ? 'DNF' : '—') }}
                                 </td>
-                                <td class="px-4 py-2.5 text-zinc-200">
+                                <td class="px-2 py-2.5 text-zinc-200 sm:px-4">
                                     <!-- Slug-ът вече идва с реда (ползва се и за :key) —
                                          дотук се харчеше само за него вместо за линк. -->
                                     <Link
@@ -131,11 +136,12 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
                                         {{ r.driver }}
                                     </Link>
                                     <span v-else>{{ r.driver }}</span>
-                                    <span v-if="r.team" class="ml-1 text-xs text-zinc-500">{{ r.team }}</span>
+                                    <!-- On a phone the team goes under the name, or the points stand off screen. -->
                                     <span v-if="r.fastest_lap" title="Най-бърза обиколка">🔥</span>
+                                    <span v-if="r.team" class="block text-xs text-zinc-500 sm:ml-1 sm:inline">{{ r.team }}</span>
                                 </td>
-                                <td v-if="showsTime" class="px-4 py-2.5 text-right tabular-nums text-zinc-300">{{ r.time ?? '—' }}</td>
-                                <td v-if="showsPoints" class="px-4 py-2.5 text-right font-medium tabular-nums text-white">{{ r.points || '' }}</td>
+                                <td v-if="showsTime" class="px-2 py-2.5 text-right tabular-nums text-zinc-300 sm:px-4">{{ r.time ?? '—' }}</td>
+                                <td v-if="showsPoints" class="px-2 py-2.5 text-right font-medium tabular-nums text-white sm:px-4">{{ r.points || '' }}</td>
                             </tr>
                         </tbody>
                     </table>
@@ -157,16 +163,27 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
             </div>
 
             <aside class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-                <h2 class="mb-1 font-display text-lg font-bold text-white">Твоята прогноза</h2>
+                <h2 class="mb-1 font-display text-lg font-bold text-white">{{ closedForGuest ? 'Прогнози' : 'Твоята прогноза' }}</h2>
 
                 <p v-if="lockDeadline" class="mb-4 text-xs text-zinc-500">
                     Заключване: {{ lockDeadline }}
                 </p>
 
+                <p v-if="closedForGuest" class="text-sm text-zinc-400">
+                    Прогнозите за този кръг са заключени.
+                    <Link
+                        v-if="hasRoute('leaderboard')"
+                        :href="route('leaderboard')"
+                        class="font-medium text-red-500 transition hover:text-red-400"
+                    >
+                        Виж класирането в лигата →
+                    </Link>
+                </p>
+
                 <!-- Гостът вижда самата форма в заключен вид, вместо един ред
                      текст: „влез за да подадеш прогноза“ не обяснява какво е
                      лигата, а формата го показва за секунда. -->
-                <template v-if="!user">
+                <template v-else-if="!user">
                     <p class="mb-3 text-sm text-zinc-400">
                         Познай подиума, pole позицията и най-бързата обиколка. Точките се
                         трупат през целия сезон.
