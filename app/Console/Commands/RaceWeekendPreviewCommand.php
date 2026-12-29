@@ -79,6 +79,11 @@ class RaceWeekendPreviewCommand extends Command
 
         $recipients = $audience->users();
 
+        // Отложено preview не бива да пристига след заключването на прогнозите:
+        // „не чакай последния момент" и бутонът „Подай прогноза" тогава лъжат.
+        // Без бъдещо заключване важи стартът на състезанието.
+        $expiresAt = $deadline !== null && $deadline->isFuture() ? $deadline : $race->race_datetime_utc;
+
         foreach ($recipients as $user) {
             $this->sendMail($user, new RaceWeekendPreviewMail(
                 $race,
@@ -87,7 +92,7 @@ class RaceWeekendPreviewCommand extends Command
                 $deadlineText,
                 userUnsubscribeUrl: URL::signedRoute('newsletter.user-unsubscribe', ['user' => $user->id]),
                 game: $game,
-            ));
+            ), $expiresAt);
         }
 
         $subscribers = $audience->subscribersWithoutAccount($recipients);
@@ -100,7 +105,7 @@ class RaceWeekendPreviewCommand extends Command
                 $deadlineText,
                 unsubscribeToken: $subscriber->unsubscribe_token,
                 game: $game,
-            ));
+            ), $expiresAt);
         }
 
         $this->info("Preview-то е изпратено: {$recipients->count()} потребители + {$subscribers->count()} бюлетинни абонати.");

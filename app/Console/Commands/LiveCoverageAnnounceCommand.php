@@ -88,13 +88,16 @@ class LiveCoverageAnnounceCommand extends Command
         $startAt = $race->race_datetime_utc
             ->copy()->setTimezone('Europe/Sofia')->format('H:i').' ч.';
 
+        // „Днес сме на живо" след състезанието е безсмислено: не се отлага за утре.
+        $expiresAt = $race->race_datetime_utc->copy()->addHours(3);
+
         foreach ($recipients as $user) {
             $this->sendMail($user, new LiveCoverageMail(
                 $race,
                 $raceName,
                 $startAt,
                 userUnsubscribeUrl: URL::signedRoute('newsletter.user-unsubscribe', ['user' => $user->id]),
-            ));
+            ), $expiresAt);
         }
 
         foreach ($subscribers as $subscriber) {
@@ -103,7 +106,7 @@ class LiveCoverageAnnounceCommand extends Command
                 $raceName,
                 $startAt,
                 unsubscribeToken: $subscriber->unsubscribe_token,
-            ));
+            ), $expiresAt);
         }
 
         $this->info("Писмото е изпратено: {$recipients->count()} потребители + {$subscribers->count()} абонати.");
