@@ -11,7 +11,6 @@ use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Mail\Mailable;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Throwable;
 
 /**
@@ -27,7 +26,10 @@ class MailBacklog
     /** След толкова грешки, които не са заради лимита, писмото се изоставя. */
     public const MAX_ATTEMPTS = 3;
 
-    public function __construct(private readonly MailQuota $quota) {}
+    public function __construct(
+        private readonly MailQuota $quota,
+        private readonly BulkMailer $mailer,
+    ) {}
 
     /**
      * Отлага писмото за следващия ден. Връща false, ако дотогава писмото би
@@ -75,12 +77,9 @@ class MailBacklog
             ->get();
 
         foreach ($due as $deferred) {
-            if ($this->quota->bulkAllowanceLeft() < 1) {
-                break;
-            }
-
             $result = $this->deliver($deferred);
 
+            // Няма място в никоя поща: останалите чакат следващия ден.
             if ($result === 'quota') {
                 break;
             }
@@ -115,12 +114,16 @@ class MailBacklog
         }
 
         try {
-            Mail::to($recipient)->send($mail);
-        } catch (Throwable $exception) {
-            if (MailQuota::isQuotaRefusal($exception)) {
-                $this->quota->markExhausted();
-
+            if (! $this->mailer->send($recipient, $mail)) {
                 return 'quota';
+            }
+        } catch (Throwable $exception) {
+            // Едната поща го отказа, а другата днес няма място. Не е изчерпан
+            // опит: иначе повреда за няколко часа би изхвърлила здрави писма.
+            if ($exception instanceof BulkMailUndelivered && $exception->worthRetrying) {
+                Log::warning("Отложено писмо #{$deferred->id} не мина и този час: ".$exception->getMessage());
+
+                return 'failed';
             }
 
             return $this->recordFailure($deferred, $exception);

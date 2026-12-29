@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace App\Console\Commands\Concerns;
 
 use App\Models\User;
+use App\Services\Mail\BulkMailer;
+use App\Services\Mail\BulkMailUndelivered;
 use App\Services\Mail\MailBacklog;
 use App\Services\Mail\MailQuota;
 use Carbon\CarbonInterface;
 use Illuminate\Mail\Mailable;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Throwable;
 
 /**
@@ -30,10 +31,11 @@ use Throwable;
  * прекъснал цикъла и останалите нямаше да получат нищо — точно предимството
  * на опашката, което не бива да губим.
  *
- * Дневен лимит (от 06.12.2026, безплатният план на Resend: 100 на ден):
- * каквото не се събира днес, не се праща към сигурен отказ, а чака в
- * `deferred_mails` за следващия ден (MailQuota, MailBacklog). Пак без
- * опашка: отложените ги праща кронът с padok:send-mail-backlog.
+ * Дневен лимит (безплатните планове на доставчиците): през коя поща минава
+ * писмото решава BulkMailer. Каквото не се събира днес в никоя, не се праща
+ * към сигурен отказ, а чака в `deferred_mails` за следващия ден (MailQuota,
+ * MailBacklog). Пак без опашка: отложените ги праща кронът с
+ * padok:send-mail-backlog.
  *
  * Броячът и отлагането не бива да спират вълната: ако базата за тях откаже
  * (напр. по време на deploy, преди миграцията), писмото тръгва както преди,
@@ -49,8 +51,6 @@ trait SendsBulkMail
 
     protected int $mailExpired = 0;
 
-    private bool $mailQuotaUnreadableLogged = false;
-
     /**
      * @param  User|string  $to  получател (User модел или имейл низ)
      * @param  CarbonInterface|null  $expiresAt  след този момент писмото е безсмислено
@@ -60,26 +60,20 @@ trait SendsBulkMail
      */
     protected function sendMail(User|string $to, Mailable $mail, ?CarbonInterface $expiresAt = null): bool
     {
-        $quota = app(MailQuota::class);
-
-        if ($this->bulkAllowanceLeft($quota) < 1) {
-            return $this->deferMail($to, $mail, $expiresAt);
-        }
-
-        // Копие ПРЕДИ опита: неуспешното пращане вече е попълнило адресата и
-        // заглавките в $mail, а отложеното писмо трябва да тръгне чисто.
-        $untouched = clone $mail;
-
         try {
-            Mail::to($to)->send($mail);
+            if (! app(BulkMailer::class)->send($to, $mail)) {
+                return $this->deferMail($to, $mail, $expiresAt);
+            }
+
             $this->mailSent++;
 
             return true;
         } catch (Throwable $e) {
-            if (MailQuota::isQuotaRefusal($e)) {
-                $this->markQuotaExhausted($quota);
+            // Едната поща го отказа, а другата днес няма място: утре има втори шанс.
+            if ($e instanceof BulkMailUndelivered && $e->worthRetrying) {
+                Log::warning("Писмо до {$this->mailAddress($to)} не мина днес и чака утре: ".$e->getMessage());
 
-                return $this->deferMail($to, $untouched, $expiresAt);
+                return $this->deferMail($to, $mail, $expiresAt);
             }
 
             $this->mailFailures++;
@@ -135,33 +129,6 @@ trait SendsBulkMail
         $this->mailExpired++;
 
         return false;
-    }
-
-    /**
-     * Колко масови писма могат да тръгнат още днес. Не се ли чете броячът,
-     * писмото тръгва: отказът на доставчика остава втората защита.
-     */
-    private function bulkAllowanceLeft(MailQuota $quota): int
-    {
-        try {
-            return $quota->bulkAllowanceLeft();
-        } catch (Throwable $e) {
-            if (! $this->mailQuotaUnreadableLogged) {
-                $this->mailQuotaUnreadableLogged = true;
-                Log::warning("{$this->getName()}: дневният брояч на писмата не се чете, пращаме без него: ".$e->getMessage());
-            }
-
-            return PHP_INT_MAX;
-        }
-    }
-
-    private function markQuotaExhausted(MailQuota $quota): void
-    {
-        try {
-            $quota->markExhausted();
-        } catch (Throwable $e) {
-            Log::warning("{$this->getName()}: изчерпаният лимит не можа да се запише: ".$e->getMessage());
-        }
     }
 
     private function mailAddress(User|string $to): string

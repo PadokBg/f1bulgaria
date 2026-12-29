@@ -11,9 +11,9 @@ use Symfony\Component\Mime\Email;
 use Throwable;
 
 /**
- * Брои всяко прието от доставчика писмо срещу дневния лимит: и масовите, и
- * единичните (потвърждения, пароли, отчети). Resend брои всеки получател в
- * To, Cc и Bcc поотделно, затова и тук.
+ * Брои всяко прието от доставчика писмо срещу неговия дневен лимит: и
+ * масовите, и единичните (потвърждения, пароли, отчети). Resend брои всеки
+ * получател в To, Cc и Bcc поотделно, затова и тук.
  */
 class CountSentMail
 {
@@ -24,7 +24,7 @@ class CountSentMail
         // Писмото ВЕЧЕ е при доставчика. Грешка в броенето не бива да изглежда
         // като неуспешно пращане: отложените писма биха се пратили втори път.
         try {
-            $this->quota->record($this->recipientCount($event));
+            $this->quota->record($this->recipientCount($event), $event->data['mailer'] ?? null);
         } catch (Throwable $exception) {
             Log::warning('Писмото е пратено, но не е преброено в дневния лимит: '.$exception->getMessage());
         }

@@ -14,13 +14,18 @@ use Throwable;
  * на ден, а над тях отказва и НЕ ги праща по-късно.
  *
  * Брои всяко прието писмо (CountSentMail слуша MessageSent) и казва на
- * масовите писма колко още могат да тръгнат днес. Масовите спират на
- * `daily_cap − bulk_reserve`: резервът остава за писмата, които не могат да
- * чакат до утре (потвърждение на имейл, нова парола, отчетът към админа).
+ * масовите писма колко още могат да тръгнат днес. Всяка поща (mailer от
+ * config/mail.php) има свой брояч; без име се разбира обичайната.
  *
- * Денят е по UTC, защото така брои Resend. Броенето тук е първата защита;
+ * - Обичайната (`mail.default`): масовите спират на `daily_cap − bulk_reserve`.
+ *   Резервът остава за писмата, които не могат да чакат до утре (потвърждение
+ *   на имейл, нова парола, отчетът към админа).
+ * - Отделната за масови (`mail.bulk_mailer`): целият `bulk_daily_cap` е техен.
+ *
+ * Денят е по UTC, защото така брои Resend. Кога нулира Mailjet не е
+ * потвърдено, затова и той се брои така. Броенето тук е първата защита;
  * втората е отказът на самия доставчик: разпознае ли го isQuotaRefusal(),
- * денят се маркира като изчерпан и всичко останало се отлага за утре.
+ * денят на тази поща се маркира като изчерпан.
  */
 class MailQuota
 {
@@ -35,15 +40,15 @@ class MailQuota
     /** Отказите на Resend, които значат „лимитът свърши", а не „писмото е лошо". */
     private const QUOTA_ERRORS = ['daily_quota_exceeded', 'monthly_quota_exceeded'];
 
-    public function isLimited(): bool
+    public function isLimited(?string $mailer = null): bool
     {
-        return $this->dailyCap() > 0;
+        return $this->dailyCap($mailer) > 0;
     }
 
-    /** Колко масови писма могат да тръгнат още днес. */
-    public function bulkAllowanceLeft(): int
+    /** Колко масови писма могат да тръгнат още днес през тази поща. */
+    public function bulkAllowanceLeft(?string $mailer = null): int
     {
-        $usage = $this->usageToday();
+        $usage = $this->usageToday($mailer);
 
         // Отказът на доставчика важи и без таван в настройките (напр. месечният
         // лимит на платен план): след него днес масови писма не тръгват.
@@ -51,34 +56,51 @@ class MailQuota
             return 0;
         }
 
-        if (! $this->isLimited()) {
+        if (! $this->isLimited($mailer)) {
             return PHP_INT_MAX;
         }
 
-        $bulkCap = max(0, $this->dailyCap() - $this->bulkReserve());
-
-        return max(0, $bulkCap - ($usage?->sent ?? 0));
+        return max(0, $this->bulkCap($mailer) - ($usage?->sent ?? 0));
     }
 
-    public function sentToday(): int
+    public function sentToday(?string $mailer = null): int
     {
-        return $this->usageToday()?->sent ?? 0;
+        return $this->usageToday($mailer)?->sent ?? 0;
+    }
+
+    /**
+     * Колко писма на ден поемат пощите общо, за дневния отчет. Нула значи без
+     * таван. С една поща това е таванът на плана ѝ, както досега.
+     */
+    public function dailyCapacity(): int
+    {
+        $bulkMailer = (string) config('mail.bulk_mailer');
+
+        if (! $this->isSeparateBulkMailer($bulkMailer)) {
+            return $this->dailyCap();
+        }
+
+        if (! $this->isLimited() || ! $this->isLimited($bulkMailer)) {
+            return 0;
+        }
+
+        return $this->bulkCap($bulkMailer) + $this->bulkCap();
     }
 
     /** Отбелязва писма, които доставчикът е приел (по един за всеки получател). */
-    public function record(int $recipients): void
+    public function record(int $recipients, ?string $mailer = null): void
     {
         if ($recipients < 1) {
             return;
         }
 
-        $this->usageRowForToday()->increment('sent', $recipients);
+        $this->usageRowForToday($mailer)->increment('sent', $recipients);
     }
 
-    /** Доставчикът отказа заради лимита: днес масови писма повече не тръгват. */
-    public function markExhausted(): void
+    /** Доставчикът отказа заради лимита: днес през тази поща масови писма повече не тръгват. */
+    public function markExhausted(?string $mailer = null): void
     {
-        $usage = $this->usageRowForToday();
+        $usage = $this->usageRowForToday($mailer);
 
         if ($usage->exhausted_at === null) {
             $usage->forceFill(['exhausted_at' => now()])->save();
@@ -130,16 +152,27 @@ class MailQuota
         }
     }
 
-    private function usageToday(): ?MailDailyUsage
+    private function usageToday(?string $mailer): ?MailDailyUsage
     {
-        return MailDailyUsage::query()->where('day', $this->today())->first();
+        return MailDailyUsage::query()
+            ->where('day', $this->today())
+            ->where('mailer', $this->mailerName($mailer))
+            ->first();
     }
 
-    private function usageRowForToday(): MailDailyUsage
+    private function usageRowForToday(?string $mailer): MailDailyUsage
     {
         // firstOrCreate минава през createOrFirst, когато реда го няма: две
         // писма в първата секунда на деня не могат да създадат два реда.
-        return MailDailyUsage::query()->firstOrCreate(['day' => $this->today()], ['sent' => 0]);
+        return MailDailyUsage::query()->firstOrCreate(
+            ['day' => $this->today(), 'mailer' => $this->mailerName($mailer)],
+            ['sent' => 0],
+        );
+    }
+
+    private function mailerName(?string $mailer): string
+    {
+        return $mailer ?? (string) config('mail.default');
     }
 
     private function today(): string
@@ -147,13 +180,21 @@ class MailQuota
         return CarbonImmutable::now('UTC')->toDateString();
     }
 
-    private function dailyCap(): int
+    private function dailyCap(?string $mailer = null): int
     {
-        return (int) config('mail.daily_cap', 0);
+        return (int) config($this->isSeparateBulkMailer($mailer) ? 'mail.bulk_daily_cap' : 'mail.daily_cap', 0);
     }
 
-    private function bulkReserve(): int
+    /** Мястото за масови писма. Резерв има само обичайната поща: единичните писма вървят през нея. */
+    private function bulkCap(?string $mailer = null): int
     {
-        return max(0, (int) config('mail.bulk_reserve', 0));
+        $reserve = $this->isSeparateBulkMailer($mailer) ? 0 : max(0, (int) config('mail.bulk_reserve', 0));
+
+        return max(0, $this->dailyCap($mailer) - $reserve);
+    }
+
+    private function isSeparateBulkMailer(?string $mailer): bool
+    {
+        return (string) $mailer !== '' && $mailer !== config('mail.default') && $mailer === config('mail.bulk_mailer');
     }
 }

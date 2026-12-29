@@ -97,7 +97,7 @@ function quotaTestDelivered(): Collection
 function quotaTestUsedToday(int $sent): void
 {
     MailDailyUsage::query()->updateOrCreate(
-        ['day' => CarbonImmutable::now('UTC')->toDateString()],
+        ['day' => CarbonImmutable::now('UTC')->toDateString(), 'mailer' => config('mail.default')],
         ['sent' => $sent],
     );
 }

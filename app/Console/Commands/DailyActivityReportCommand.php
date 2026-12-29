@@ -50,7 +50,7 @@ class DailyActivityReportCommand extends Command
     protected $description = 'Дневен отчет за активността и здравето на автоматиките — праща имейл на админа.';
 
     /**
-     * Дневният таван идва от `mail.daily_cap`, тоест от средата.
+     * Дневният таван идва от настройките на пощите, тоест от средата (MailQuota).
      *
      * Беше константа с довода, че е ограничение на плана, а не настройка на
      * приложението. Доводът е верен, изводът — не: планът се сменя с акаунта,
@@ -62,7 +62,7 @@ class DailyActivityReportCommand extends Command
      */
     private function mailDailyCap(): int
     {
-        return (int) config('mail.daily_cap', 0);
+        return app(MailQuota::class)->dailyCapacity();
     }
 
     /**

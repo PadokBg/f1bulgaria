@@ -65,6 +65,24 @@ return [
             'transport' => 'resend',
         ],
 
+        // Масовите писма (`bulk_mailer` по-долу). Безплатният план приема 200 на ден.
+        'mailjet' => [
+            'transport' => 'smtp',
+            'host' => env('MAILJET_HOST', 'in-v3.mailjet.com'),
+            'port' => (int) env('MAILJET_PORT', 587),
+            'username' => env('MAILJET_KEY'),
+            'password' => env('MAILJET_SECRET'),
+            // Без криптиране ключовете не тръгват: по-добре отказ, отколкото ключ в чист текст.
+            'require_tls' => true,
+            'timeout' => 15,
+            'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url(env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
+            // Спират следенето на отваряния и кликове (AddMailerHeaders).
+            'headers' => [
+                'X-Mailjet-TrackOpen' => '0',
+                'X-Mailjet-TrackClick' => '0',
+            ],
+        ],
+
         'sendmail' => [
             'transport' => 'sendmail',
             'path' => env('MAIL_SENDMAIL_PATH', '/usr/sbin/sendmail -bs -i'),
@@ -178,5 +196,24 @@ return [
     */
 
     'bulk_reserve' => (int) env('MAIL_BULK_RESERVE', 10),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Отделна поща за масовите писма
+    |--------------------------------------------------------------------------
+    |
+    | Името на mailer от списъка горе, през който вървят бюлетините, куизът и
+    | рекапите (BulkMailer). Така масовите писма не изяждат лимита на пощата,
+    | през която минават новите пароли. Празно: всичко върви през `default`.
+    |
+    | Напълни ли се таванът ѝ или откаже ли тя, останалите минават през
+    | `default` до неговия `bulk_reserve`, а после чакат следващия ден. Нула
+    | значи без таван.
+    |
+    */
+
+    'bulk_mailer' => env('MAIL_BULK_MAILER'),
+
+    'bulk_daily_cap' => (int) env('MAIL_BULK_DAILY_CAP', 200),
 
 ];
