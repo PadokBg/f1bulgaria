@@ -1,0 +1,15 @@
+{
+    "generated_by": "scripts/game/make-fixture.mjs",
+    "sim_version": 4,
+    "fixtures": [
+        {"case": "t3-chord", "file": "rbr-lap-t3-chord.json", "track": "red_bull_ring", "verdict": "verified", "reason": null, "ep_ms": 0, "lap_delta_ms": 2192},
+        {"case": "inside-cut", "file": "miami-lap-inside-cut.json", "track": "miami", "verdict": "rejected", "reason": "cut", "ep_ms": 531, "lap_delta_ms": -1433},
+        {"case": "flat-cut", "file": "silverstone-lap-flat-cut.json", "track": "silverstone", "verdict": "rejected", "reason": "cut", "ep_ms": 222, "lap_delta_ms": 2817},
+        {"case": "cut", "file": "monza-lap-cut.json", "track": "monza", "verdict": "rejected", "reason": "cut", "ep_ms": 240, "lap_delta_ms": 5100},
+        {"case": "clean", "file": "monza-lap.json", "track": "monza", "verdict": "verified", "reason": null, "ep_ms": 0, "lap_delta_ms": 0},
+        {"case": "wide", "file": "monza-lap-wide.json", "track": "monza", "verdict": "verified", "reason": null, "ep_ms": 0, "lap_delta_ms": 33275},
+        {"case": "rolling", "file": "monza-lap-rolling.json", "track": "monza", "verdict": "rejected", "reason": "bad_trace", "ep_ms": 0, "lap_delta_ms": -650},
+        {"case": "uturn", "file": "monza-lap-uturn.json", "track": "monza", "verdict": "rejected", "reason": "runup", "ep_ms": 0, "lap_delta_ms": -400},
+        {"case": "digital", "file": "monza-lap-digital.json", "track": "monza", "verdict": "verified", "reason": null, "ep_ms": 0, "lap_delta_ms": 0}
+    ]
+}

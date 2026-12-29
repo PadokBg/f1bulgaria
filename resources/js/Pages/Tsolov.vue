@@ -1,4 +1,5 @@
 <script setup>
+import GameTrackStrip from '@/Components/Races/GameTrackStrip.vue';
 import Card from '@/Components/UI/Card.vue';
 import StatTile from '@/Components/UI/StatTile.vue';
 import PublicLayout from '@/Layouts/PublicLayout.vue';
@@ -9,6 +10,8 @@ const props = defineProps({
     profile: { type: Object, required: true },
     f2: { type: Object, default: null },
     news: { type: Array, default: () => [] },
+    // The weekend track when F2 races on it too (GameWeekPromo::current); null otherwise.
+    gameTrack: { type: Object, default: null },
 });
 
 // Датата се показва в софийско време — базата пази UTC.
@@ -231,6 +234,11 @@ const tsolovShare = computed(() => {
 
             <p v-if="profile.standings_note" class="mt-2 text-right text-xs text-zinc-600">{{ profile.standings_note }}</p>
         </section>
+
+        <!-- F2 races on this weekend's track, and the track is in the game (src=tsolov). -->
+        <GameTrackStrip v-if="gameTrack" :track="gameTrack" :href="gameTrack.url" class="mx-auto mt-8 max-w-3xl">
+            Цолов кара в {{ gameTrack.name }} този уикенд. Ти можеш още сега: същата писта, в браузъра.
+        </GameTrackStrip>
 
         <!-- Подкрепи -->
         <section class="mx-auto mt-8 max-w-3xl rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 text-center">

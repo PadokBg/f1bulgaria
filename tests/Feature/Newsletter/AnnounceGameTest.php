@@ -8,6 +8,7 @@ use App\Models\NewsletterSubscriber;
 use App\Models\Race;
 use App\Models\Season;
 use App\Models\User;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
 
 beforeEach(function () {
@@ -122,7 +123,8 @@ it('CTA-то води към пистата на уикенда, когато Ф
     $season = Season::factory()->create(['is_current' => true]);
     Race::factory()->create([
         'season_id' => $season->id,
-        'circuit' => 'monza',
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
         'race_datetime_utc' => now()->addDays(2),
     ]);
     User::factory()->create();
@@ -146,7 +148,8 @@ it('не обявява „тази седмица“ писта, чиято с�
     $season = Season::factory()->create(['is_current' => true]);
     Race::factory()->create([
         'season_id' => $season->id,
-        'circuit' => 'monza',
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
         'race_datetime_utc' => now()->addWeeks(3),
     ]);
     User::factory()->create();
@@ -165,4 +168,21 @@ it('без състезателен уикенд CTA-то води към кат
         return $mail->weekTrack === null
             && str_contains($mail->render(), 'Към стартовата решетка');
     });
+});
+
+it('не обявява писта от ротацията извън сезона като „тази седмица“', function () {
+    $season = Season::factory()->create(['is_current' => true]);
+    Race::factory()->create([
+        'season_id' => $season->id,
+        'jolpica_id' => 'yas_marina',
+        'circuit' => 'Yas Marina Circuit',
+        'race_datetime_utc' => '2026-12-06 13:00:00',
+    ]);
+    User::factory()->create();
+    // Thursday after the finale's three-day tail: a rotation week.
+    $this->travelTo(Carbon::parse('2026-12-10 08:00:00', 'UTC'));
+
+    $this->artisan('padok:announce-game')->assertSuccessful();
+
+    Mail::assertSent(GameAnnouncementMail::class, fn (GameAnnouncementMail $mail) => $mail->weekTrack === null);
 });

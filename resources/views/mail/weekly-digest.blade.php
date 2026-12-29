@@ -1,3 +1,4 @@
+@use('App\Support\{MarkdownText, PublicName}')
 @component('mail::message')
 # Рекап: {{ $race->name_bg }}
 
@@ -40,7 +41,7 @@
 | # | Играч | Точки |
 | :--- | :--- | :--- |
 @foreach ($leaderboard as $entry)
-| {{ $entry['position'] }} | {{ $entry['user']->name }} | {{ $entry['points'] }} |
+| {{ $entry['position'] }} | {{ MarkdownText::escape(PublicName::short($entry['user']->name)) }} | {{ $entry['points'] }} |
 @endforeach
 @endcomponent
 
@@ -69,6 +70,45 @@
 @if ($quiz)
 ## Куизът на Падок 🧠
 Имаш **{{ $quiz['points'] }}** {{ $quiz['points'] == 1 ? 'точка' : 'точки' }}. Новите въпроси излизат всеки понеделник — [към куиза]({{ url('/quiz') }}).
+@endif
+
+{{--
+    The game's weekly results ride in the digest instead of a separate send. Inline links only — a second button would dilute the one the mail ends with. Names are always the short form: this block also reaches subscribers without an account. --}}
+@if ($game ?? null)
+## Играта{{ $game['track'] ? ': '.$game['track'] : '' }} 🎮
+@if ($game['track'] && $game['top'] !== [])
+Най-бързите обиколки тази седмица:
+
+@foreach ($game['top'] as $row)
+{{ $row['position'] }}. {{ MarkdownText::escape($row['name']) }} — **{{ $row['lap'] }}**
+@endforeach
+
+@elseif ($game['track'] && $game['first_time_free'])
+В режима „Сам на пистата“ още няма нито едно време — първото оглавява класацията.@if ($game['target']) Целта е да слезеш под **{{ $game['target'] }}**.@endif
+
+@elseif ($game['track'] && $game['record'])
+Тази седмица няма нови времена в режима „Сам на пистата“. Рекордът е на {{ MarkdownText::escape($game['record']['name']) }}: **{{ $game['record']['lap'] }}**.
+
+@endif
+{{--
+    Laps the server sent to review are not in this mail (it cannot be corrected once sent); the mail says how many players' times wait, never whose. --}}
+@if ($game['track'] && ($game['in_review'] ?? 0) > 0)
+{{ $game['in_review'] === 1 ? '1 време от седмицата чака проверка и не е в това писмо.' : $game['in_review'].' времена от седмицата чакат проверка и не са в това писмо.' }}
+
+@endif
+@if ($game['race_winner'])
+Най-доброто състезание тази седмица ({{ $game['race_winner']['board_label'] ?? config('game.race.total_laps', 3).' обиколки' }} срещу {{ config('game.race.opponents', 5) }} съперници): {{ MarkdownText::escape($game['race_winner']['name']) }} — **{{ $game['race_winner']['total'] }}**.
+
+@endif
+@if ($game['you'])
+Твоето най-добро тази седмица: **{{ $game['you']['lap'] }}** — #{{ $game['you']['position'] }} от {{ $game['you']['of'] }}.
+
+@endif
+@if ($game['next'])
+Следващата писта е **{{ $game['next']['track'] }}**: [карай я още сега]({{ $game['next']['url'] }}){{ $game['desktop_hint'] ? ' (най-добре на компютър)' : '' }}.
+@else
+[Карай {{ $game['track'] }}]({{ $game['url'] }}){{ $game['desktop_hint'] ? ' (най-добре на компютър)' : '' }}.
+@endif
 @endif
 
 @if ($nextRace)

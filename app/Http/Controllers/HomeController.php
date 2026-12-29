@@ -8,8 +8,7 @@ use App\Models\RaceDataRecap;
 use App\Models\RaceSession;
 use App\Models\Season;
 use App\Models\TeamNewsItem;
-use App\Services\Game\LeaderboardService as GameLeaderboardService;
-use App\Services\Game\WeekTrackResolver;
+use App\Services\Game\GameWeekPromo;
 use App\Services\Hero\HeroRaceContext;
 use App\Services\Hero\NextRaceResolver;
 use App\Services\Hero\PostRaceWinnerResolver;
@@ -17,6 +16,7 @@ use App\Services\Homepage\ThisDayInF1Service;
 use App\Services\LiveTiming\OpenF1Client;
 use App\Services\LiveTiming\OpenF1TokenManager;
 use App\Services\Predictions\LeaderboardService;
+use App\Services\Predictions\PredictionCtaService;
 use App\Services\Predictions\PredictionLockService;
 use App\Services\Races\RaceNameLocalizer;
 use App\Services\Tsolov\TsolovMeter;
@@ -35,6 +35,7 @@ class HomeController extends Controller
         OpenF1Client $openF1,
         OpenF1TokenManager $tokens,
         PredictionLockService $locks,
+        PredictionCtaService $predictionCta,
         LeaderboardService $leaderboard,
         TsolovMeter $tsolov,
     ): Response {
@@ -46,7 +47,7 @@ class HomeController extends Controller
             'thisDay' => $thisDay->forDate(Carbon::now('Europe/Sofia')),
             'dataRecap' => $this->latestDataRecap(),
             'topNews' => $this->topNews(),
-            'predictionCta' => $this->predictionCta($hero, $locks),
+            'predictionCta' => $this->predictionCta($hero, $predictionCta),
             'gameTeaser' => $this->gameTeaser(),
             'tsolov' => $tsolov->summary(),
             // Не е optional/defer нарочно: и двете биха го скрили при първо
@@ -57,38 +58,18 @@ class HomeController extends Controller
     }
 
     /**
-     * Тийзърът на играта: пистата на уикенда + топ 3 времена (седмични,
-     * с резервен вариант всички времена). Играта иначе е невидима за
-     * никога-не-кликналите „Игра“.
+     * The game teaser: the weekend track, the target (the official ghost),
+     * the top 3 solo laps and a separate line for the best race. Without it
+     * the game is invisible to everyone who never clicked „Игра“.
      *
-     * @return array{slug: string, name: string, top: array<int, array<string, mixed>>}|null
+     * All of it comes from GameWeekPromo, the same source as the race page,
+     * the mails and the Telegram posts, so the numbers never disagree.
+     *
+     * @return array<string, mixed>|null
      */
     private function gameTeaser(): ?array
     {
-        if (! config('features.game')) {
-            return null;
-        }
-
-        $week = app(WeekTrackResolver::class)->resolve();
-
-        if ($week === null) {
-            return null;
-        }
-
-        $leaderboard = app(GameLeaderboardService::class);
-        $top = $leaderboard->topLaps($week['slug'], null, 3, $week['week_start']);
-        if ($top->isEmpty()) {
-            $top = $leaderboard->topLaps($week['slug'], null, 3);
-        }
-
-        $name = collect($leaderboard->trackIndex())
-            ->firstWhere('slug', $week['slug'])['name'] ?? $week['slug'];
-
-        return [
-            'slug' => $week['slug'],
-            'name' => (string) $name,
-            'top' => $top->values()->all(),
-        ];
+        return app(GameWeekPromo::class)->current('home');
     }
 
     /**
@@ -188,32 +169,27 @@ class HomeController extends Controller
      * записва ЗАРАДИ лигата, идва с намерение да играе — точно това липсва на
      * сегашните регистрации.
      *
+     * When it stays quiet is PredictionCtaService's rule, shared with the
+     * game's lobby; this only shapes it for the banner.
+     *
      * @return array{race:string, url:string, deadline:?string, days:?int, guest:bool}|null
      */
-    private function predictionCta(HeroRaceContext $hero, PredictionLockService $locks): ?array
+    private function predictionCta(HeroRaceContext $hero, PredictionCtaService $predictionCta): ?array
     {
-        $race = $hero->race;
+        $cta = $predictionCta->forRace($hero->race, request()->user());
 
-        // Заключен кръг би водил към форма, която не приема — по-лошо от нищо.
-        if ($race === null || $locks->isLocked($race)) {
+        if ($cta === null) {
             return null;
         }
 
-        $user = request()->user();
-
-        // Подсещане за нещо вече свършено обучава хората да игнорират банера.
-        if ($user !== null && $user->predictions()->where('race_id', $race->id)->exists()) {
-            return null;
-        }
-
-        $deadline = $locks->lockDeadline($race);
+        $deadline = $cta['lockAt'];
 
         return [
-            'race' => $race->name_bg,
-            'url' => $user !== null ? route('races.show', $race) : route('register'),
+            'race' => $cta['race']->name_bg,
+            'url' => $cta['url'],
             'deadline' => $deadline?->copy()->setTimezone('Europe/Sofia')->format('d.m, H:i'),
             'days' => $deadline !== null ? (int) Carbon::now()->diffInDays($deadline, false) : null,
-            'guest' => $user === null,
+            'guest' => $cta['guest'],
         ];
     }
 

@@ -115,7 +115,8 @@ class AnnounceGameCommand extends Command
     {
         $week = $resolver->resolve();
 
-        if ($week === null || $week['week_start']->isFuture()) {
+        // An off-season rotation week has no race: „тази седмица" would be false.
+        if ($week === null || $week['kind'] !== WeekTrackResolver::KIND_RACE || $week['week_start']->isFuture()) {
             return null;
         }
 

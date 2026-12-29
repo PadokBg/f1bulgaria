@@ -12,14 +12,16 @@
  * спирачките и газта делят хватката със завиването (кръг на триенето, по оси),
  * ABS/TC-лайт срещу 1-битовия вход, педални рампи, спиране с двигателя,
  * кербовете струват хватка и друсат, билата олекотяват, компресиите товарят,
- * банкингът тегли надолу, лек counter-steer асист. Всичко ново е с +−×/√ и
- * floor — без нови трансцендентни функции (виж бележката за детерминизма в
- * sim.js).
+ * банкингът тегли надолу, лек counter-steer асист. Всичко е с +−×/√ и
+ * floor; тригонометрията минава през dmath.js, не през Math.sin/cos/tan —
+ * виж бележката за детерминизма в sim.js.
  *
  * `step()` е чиста функция на (състояние, вход, dt) без достъп до времето или
  * случайност. Това е нарочно: същият код може да превърти записан вход на
  * сървъра при валидация на класацията.
  */
+
+import { datan2, dcos, dsin, dtan } from './dmath.js';
 
 /** Стъпка на симулацията. Рендерът интерполира между стъпките. */
 export const FIXED_DT = 1 / 120;
@@ -268,7 +270,7 @@ export function createCarState(track) {
     return {
         x: track.xs[0],
         z: track.zs[0],
-        heading: Math.atan2(track.tx[0], track.tz[0]),
+        heading: datan2(track.tx[0], track.tz[0]),
         vForward: 0,
         vLateral: 0,
         steer: 0,
@@ -467,7 +469,7 @@ export function step(state, input, dt, onTrack, gradient = 0, offRoad = null, gr
         // Двуосевият модел ползва напредово приближение на slip ъглите, което на
         // заден ход обръща реакцията на волана — затова целият заден ход минава
         // оттук (kinYaw е коректен и за vx < 0). Гасим и остатъчното плъзгане.
-        const kinYaw = (vx * Math.tan(steerAngle)) / CAR.wheelbase;
+        const kinYaw = (vx * dtan(steerAngle)) / CAR.wheelbase;
         state.yawRate = kinYaw;
         state.heading += kinYaw * dt;
         state.vLateral -= state.vLateral * Math.min(1, 10 * dt);
@@ -570,8 +572,8 @@ export function step(state, input, dt, onTrack, gradient = 0, offRoad = null, gr
     out.ax = axBody;
 
     // ── Интегриране на позицията ─────────────────────────────────────────
-    const sin = Math.sin(state.heading);
-    const cos = Math.cos(state.heading);
+    const sin = dsin(state.heading);
+    const cos = dcos(state.heading);
 
     // forward = (sin, cos); страничната ос = (cos, -sin). В екранни/световни
     // термини тази ос е наляво (виж бележката при vLateral) — без значение за
@@ -620,7 +622,7 @@ function periodicWave(phase) {
  * @returns {number}
  */
 export function speedKmh(state) {
-    return Math.abs(Math.hypot(state.vForward, state.vLateral)) * 3.6;
+    return Math.sqrt(state.vForward * state.vForward + state.vLateral * state.vLateral) * 3.6;
 }
 
 /**

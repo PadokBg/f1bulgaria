@@ -11,6 +11,11 @@ declare(strict_types=1);
  * контролерите чрез App\Support\Seo.
  *
  * `title` е БЕЗ брандовия суфикс — Seo::resolvedTitle() го добавя.
+ *
+ * Optional keys (applied by ApplyRouteSeo): `social_title` for an og:title
+ * that must differ from <title>, `image` => [path under public/, width,
+ * height, alt] for a page-specific share card, and `track_preview` for the
+ * game's per-track link previews (see 'game').
  */
 return [
 
@@ -131,6 +136,40 @@ return [
     'quiz.score' => [
         'title' => 'Куизът на Падок',
         'description' => 'Куизът на Падок — провери знанията си за Формула 1 с бързи въпроси за пилоти, отбори, писти и историята на спорта.',
+    ],
+
+    // The search title names the sport, because that is what people type.
+    // The share title does not: a feed card, or an ad that inherits
+    // og:title, must never pair the product with the series' mark. In
+    // user-facing copy the game is just „Игра" (owner decision, 23.09.2026).
+    'game' => [
+        'title' => 'Онлайн игра с пистите от Формула 1',
+        'social_title' => 'Игра: карай истинските писти в браузъра',
+        'description' => 'Карай пистите от Формула 1, построени по карта с истинските завои: обиколка срещу часовника, състезание срещу 5 съперници, класация. Безплатно, без инсталация.',
+        // Built by scripts/game/build-share-image.mjs --car around a frame of
+        // the game: our own „Падок P26" and nothing third-party on it.
+        'image' => [
+            'path' => 'images/og-game.png',
+            'width' => 1200,
+            'height' => 630,
+            'alt' => 'Болидът на Падок на писта от играта, с надпис „Карай истинските писти“',
+        ],
+        // A link to one track (/game?track=monza) previews that track: its own
+        // card (build-share-image.mjs --tracks; a missing file keeps the card
+        // above) and its Bulgarian name from config/game-track-names-bg.php in
+        // the share title. A duel link (&rival=<id>) also names the rival and
+        // their best counted lap there. The search title and the canonical
+        // stay the page's. Never "F1" here either: these are share titles.
+        'track_preview' => [
+            'image' => [
+                'path' => 'images/og-game/:slug.png',
+                'width' => 1200,
+                'height' => 630,
+                'alt' => 'Очертанието на пистата върху тъмен фон, с името ѝ и логото на Падок',
+            ],
+            'social_title' => 'Карай :name в браузъра',
+            'rival_description' => ':player кара :name за :time в играта на Падок. Можеш ли по-бързо? Безплатно, в браузъра, без инсталация.',
+        ],
     ],
 
     // --- Страници зад вход (robots.txt ги забранява, но заглавието е за таба) ---

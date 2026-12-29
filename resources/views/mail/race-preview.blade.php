@@ -30,6 +30,12 @@
 @endcomponent
 @endif
 
+{{--
+    The game rides inside this mail instead of getting its own send. An inline link, never a second button: the prediction stays the one thing this mail asks for. One paragraph on one line (see MailSoftWrapTest) — the inline @if keeps it that way. --}}
+@if ($game ?? null)
+🎮 **{{ $game['track'] }} е и в играта.** Изкарай една обиколка {{ $game['before_qualifying'] ? 'преди квалификацията' : 'преди старта' }}, направо в браузъра{{ $game['desktop_hint'] ? ' (най-добре на компютър)' : '' }}.@if ($game['target']) Целта е да слезеш под **{{ $game['target'] }}**.@endif{{ $game['first_time_free'] ? ' Първото валидно време на пистата още е свободно.' : '' }} [Карай {{ $game['track'] }} →]({{ $game['url'] }})
+@endif
+
 @include('mail.partials.community')
 
 Успешен уикенд!<br> Екипът на Падок

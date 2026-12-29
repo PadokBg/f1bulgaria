@@ -6,7 +6,7 @@ use App\Models\GameLapRecord;
 use App\Models\Race;
 use App\Models\User;
 use App\Services\Badges\BadgeService;
-use Database\Seeders\BadgeSeeder;
+use App\Services\Game\WeekTrackResolver;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Queue;
 
@@ -18,7 +18,8 @@ beforeEach(function () {
 
 it('класацията на пистата на уикенда носи седмична подредба', function () {
     Race::factory()->create([
-        'circuit' => 'monza',
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
         'race_datetime_utc' => now()->addDays(2),
     ]);
 
@@ -41,13 +42,47 @@ it('класацията на пистата на уикенда носи сед
 
 it('класацията на друга писта е без седмичен блок', function () {
     Race::factory()->create([
-        'circuit' => 'monza',
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
         'race_datetime_utc' => now()->addDays(2),
     ]);
 
     $this->getJson('/game/leaderboard/spa')
         ->assertOk()
         ->assertJsonPath('weekly', null);
+});
+
+it('класацията на следващата писта е без седмичен блок, докато седмицата ѝ не е започнала', function () {
+    // Gap week: the next game-track race is 10 days away, so its week opens
+    // in 6 days. The board must show the all-time times, not an empty week.
+    Race::factory()->create([
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
+        'race_datetime_utc' => now()->addDays(10),
+    ]);
+    GameLapRecord::factory()->for(User::factory()->create())->create(['lap_ms' => 92000]);
+
+    $this->getJson('/game/leaderboard/monza')
+        ->assertOk()
+        ->assertJsonPath('weekly', null)
+        ->assertJsonCount(1, 'top');
+});
+
+it('седмичният блок се появява точно когато седмицата на пистата започне', function () {
+    $race = Race::factory()->create([
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
+        'race_datetime_utc' => now()->addDays(10)->setTime(13, 0),
+    ]);
+    $weekStart = $race->race_datetime_utc->copy()
+        ->subDays(WeekTrackResolver::WEEK_LEAD_DAYS)
+        ->startOfDay();
+
+    $this->travelTo($weekStart->copy()->subSecond());
+    $this->getJson('/game/leaderboard/monza')->assertJsonPath('weekly', null);
+
+    $this->travelTo($weekStart);
+    $this->getJson('/game/leaderboard/monza')->assertJsonPath('weekly', []);
 });
 
 it('публичният профил носи статистика от играта', function () {
@@ -63,12 +98,15 @@ it('публичният профил носи статистика от игр�
 });
 
 it('валидирана обиколка присъжда значките от играта', function () {
-    $this->seed(BadgeSeeder::class);
-
+    // No seeder on purpose: the badge rows come from the
+    // sync_badge_definitions migration, exactly as on production.
     $user = User::factory()->create();
+    // Read the shipped ghost, so that rebuilding the ghosts never breaks this test.
+    $officialGhost = json_decode((string) file_get_contents(public_path('game-ghosts/monza.json')), true, 8, JSON_THROW_ON_ERROR);
     $record = GameLapRecord::factory()->for($user)->create([
-        // По-бързо от официалния дух на Монца (120083 ms).
-        'lap_ms' => 95000,
+        'track_slug' => 'monza',
+        // A second faster than the official ghost (Чичо Падок).
+        'lap_ms' => (int) $officialGhost['lapMs'] - 1000,
         'verify_status' => 'verified',
     ]);
 
@@ -83,7 +121,8 @@ it('валидирана обиколка присъжда значките от
 
 it('седмичната команда поставя постове в каналната опашка', function () {
     $race = Race::factory()->create([
-        'circuit' => 'monza',
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
         'race_datetime_utc' => now()->addDays(2),
     ]);
 
@@ -95,10 +134,10 @@ it('седмичната команда поставя постове в кан�
         'subject_id' => $race->id,
     ]);
 
-    // Резултати: има карал тази седмица → пост + значка на победителя.
-    $this->seed(BadgeSeeder::class);
+    // Резултати: има карал тази седмица → пост + значка на победителя. The
+    // wrap reads only laps the server replay has verified.
     $winner = User::factory()->create();
-    GameLapRecord::factory()->for($winner)->create(['lap_ms' => 90000]);
+    GameLapRecord::factory()->for($winner)->create(['lap_ms' => 90000, 'verify_status' => 'verified']);
 
     $this->artisan('game:weekly-channel', ['--mode' => 'wrap'])
         ->assertSuccessful();

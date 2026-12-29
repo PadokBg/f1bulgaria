@@ -17,29 +17,24 @@
  *      правеше тъмен пръстен на ~700 m. Сега външният ръб слиза плавно към
  *      groundLevel на дължина 2.4 km (под 5° и на Спа) — един draw call, без
  *      шев и без втори материал.
- *   3. Континуитетът с банкета: метрични UV (TILE_METRES) и същите PBR карти
- *      като вержа, а вертекс цветовете се смесват към тона на вержа в първите
- *      ~25 m от асфалта. Далече от трасето същите вертекс цветове носят
- *      макро-вариацията на палитрата (base/accent) като ТОН върху текстурата,
- *      а не като абсолютен цвят — иначе текстурата × тъмен цвят даваше кал.
+ *   3. The ground's colour, in the vertex colours (step 7 W6; the terrain
+ *      wears no map): the palette base/accent in large soft patches, by the
+ *      road the verge's colour or, on a street circuit, the city's grey, a dark
+ *      floor under the dense woods, at night the NIGHT_GROUND falloff. A phone
+ *      takes the sky's light on it in one colour, meanColor.
  *
  * Семплерът НИКОГА не се чете от симулацията (sim.js смята повърхността от
  * track.ys) — всичко тук е презентация и не влияе на времената.
  */
 
 import * as THREE from 'three';
+import { surfaceTierFor } from './surfaceShader.js';
 
 // Синхронизирани с mesh.js — теренът и банкетът трябва да се снаждат.
 const RUNOFF_DROP = 0.035;
 const RUNOFF_WIDTH = 8;
+const SKIRT_WIDTH = 5;
 const Y_GRASS = -0.12;
-
-/**
- * Метри на едно повторение на текстурата: u = x / TILE_METRES. Същият мащаб
- * като метричните UV на вержа (aLateral / 4), така че при споделени карти с
- * repeat (1, 1) шарката на банкета и на терена е с еднаква големина.
- */
-export const TILE_METRES = 4;
 
 /** Колко навън от трасето (от bounding box-а му) стига вътрешната мрежа. */
 const MARGIN = 700;
@@ -109,8 +104,218 @@ function terrainQualityProfile(options) {
  */
 const TERRAIN_SINK = 0.45;
 
-/** Пясъчният тон на пустинните писти (верж И терен), sRGB. */
-export const SAND_TINT = 0xf0e2c0;
+/**
+ * Step 7 W6: how far under the road and the verge clearRoad keeps the
+ * ground, metres. It checks every half row and metre; ten centimetres there
+ * leave more than four everywhere between the checks (ground-road-selftest).
+ */
+const ROAD_CLEAR = 0.1;
+
+/** The same where the land climbs beside the road (CLIMB_FROM): its steeper cells rise farther between two checks. */
+const BANK_CLEAR = 0.14;
+
+/** How easily clearRoad moves a node: half as easily this far from the centreline, metres, and hardly at all twice as far. */
+const ROAD_EASE = 8;
+
+/** The bank of a water bed that names none, metres. */
+const BED_BANK = 40;
+
+/** How far under its water a bed's bottom lies, metres. */
+const BED_DEPTH = 2.5;
+
+/**
+ * Night ground (step 7 C1.1). The night preset lights the whole world evenly
+ * (the hemisphere fill and the directional "floodlight"), so the sand glowed
+ * from the asphalt to the horizon, 1.5–7× brighter than the floodlit road.
+ * Floodlights light the road and the first metres beside it; the land beyond
+ * is dark. The ground's vertex colour is multiplied by a falloff of the
+ * distance from the asphalt edge: build-time data, so no tier compiles
+ * anything new and R's shader text is unchanged. mesh.js applies the same
+ * falloff to the verge's vertex colours, so verge and terrain meet without
+ * a step.
+ *
+ * value(e) = clamp(at10 · exp(−(e − 10) / length), floor, 1), e in metres
+ * beyond the asphalt edge. One curve for every session: the pre-wave road
+ * reads at the visuals-v2 road's level at night (NIGHT_ROAD_GAIN).
+ * Acceptance (W1 ENV-C, both flag states, desktop and phone): the track is
+ * at least as bright as the ground 30 m out, and the ground 60 m out is at
+ * most half the track's luma.
+ */
+export const NIGHT_GROUND = Object.freeze({ at10: 0.35, length: 23, floor: 0.03 });
+
+/**
+ * The same beside the visuals-v2 road (W7N): its floodlight (nightFlood.js) made the road three times as bright, and the
+ * old curve left it alone in the dark. On television the light of the masts lies on 40 to 60 m of land beside the road and
+ * falls off softly; only far behind it is dark. Photosensitivity: nothing beyond the verge comes to 0.09 in relative
+ * luminance on the screen, so no dark post before it reaches the meter's step of 0.1. `street`: the paving behind the
+ * walls of a street circuit, seen through the fence.
+ */
+export const NIGHT_GROUND_LIT = Object.freeze({
+    open: Object.freeze({ at10: 0.64, length: 60, floor: 0.16 }),
+    street: Object.freeze({ at10: 0.72, length: 50, floor: 0.16 }),
+});
+
+/**
+ * Night, the pre-wave road (visuals v2 off, and the rescue tier R): mesh.js
+ * multiplies the asphalt's flat colour (0x35353b, tuned for the sun) by this.
+ * Under the night preset's even light that road read at luma 9–25, a few
+ * levels over the grade's navy shadow lift on desktop, so road and ground
+ * merged (W1 ENV-C: 8 of 18 desktop flag-off frames failed the acceptance,
+ * with the darker ground curve this replaces). ×4 puts it at the v2 road's
+ * floodlit level (desktop luma 48–64 against 45–63) and keeps the track the
+ * brightest ground from 4 m out (×3 left the ground 15 m out brighter at
+ * Losail and Yas Marina). Material colour only: no program on any tier.
+ */
+export const NIGHT_ROAD_GAIN = 4;
+
+/**
+ * Where the terrain starts to show beyond the verge, metres from the asphalt
+ * edge: `verge` within mesh.js RUNOFF_WIDTH plus its buried skirt, `street`
+ * where the short street verge (mesh.js STREET_VERGE, flat plus skirt) ends
+ * behind the wall of a streetWalls circuit. Terrain vertices nearer the road
+ * sit under the verge: they take this distance's value, so the 20–30 m cells
+ * never interpolate the full brightness of a hidden vertex outwards, and the
+ * verge's falloff meets the terrain's where the verge ends.
+ */
+export const NIGHT_GROUND_START = Object.freeze({ verge: 10, street: 4 });
+
+/** W6.1 (pulled into W1 for the night street circuits): the city's grey by the road, sRGB. */
+const URBAN_GREY = 0x6e6e69;
+
+/**
+ * The same by day (step 7 W6 G1): a darker paving, which on screen stays under
+ * the luminance at which the street fence's wire flashes against it (0.12).
+ */
+const URBAN_PAVING = 0x62605a;
+
+/** The urban grey gives way to the circuit's own ground by this distance from the asphalt edge, metres. */
+export const URBAN_REACH = 60;
+
+/** mesh.js GRASS_TEXTURE_MEAN (ground-road-selftest holds the two equal): × grassTint it is the verge's colour. */
+export const GRASS_MEAN = 0x606c3c;
+
+/**
+ * Step 7 W6 G2, by day: the land wears the verge's colour this far beyond the
+ * asphalt edge, metres, and only its own from VERGE_GONE on. The verge's skirt
+ * dips under the ground at 8–13 m, and the ground's nodes stand 18–30 m apart:
+ * a shorter blend would leave a step at that seam. At night the lit sand by
+ * the road stays sand.
+ */
+export const VERGE_KEPT = 14;
+export const VERGE_GONE = 45;
+
+/**
+ * The same seam on a phone. Its land takes the sky's light, more than half of
+ * all it gets by day, in ONE colour (sampler.meanColor, atmosphere.js
+ * setTerrainFill), so the vertices alone cannot close the seam: that colour
+ * lies no farther than this from the verge's, in the green channel (in
+ * luminance at most 0.03, whatever the sky's share is).
+ */
+const FILL_GAP = 0.025;
+
+/** G2: the soft patches of the land, metres across, and their swing in linear luminance. */
+const PATCH_METRES = 60;
+const PATCH_SWING = 0.02;
+
+/**
+ * G2: the floor of the dense woods, sRGB: brown and dark under the crowns,
+ * where vegetation.js fills the forest (its FOREST_FILL density, noise and
+ * cleared start straight; ground-road-selftest holds the two together). The
+ * woods begin where its trees do, metres beyond the asphalt edge: at WOOD_FROM,
+ * or behind the setback of its FOLIAGE_GUARD, [desktop, phone]. WOOD_BAND is
+ * the same for the guard's segments, a tier (0 desktop, 1 phone) and lap metres.
+ */
+const WOOD_FLOOR = 0x2f3121;
+const WOOD_SHARE = 0.5;
+const WOOD_MIN_DENSITY = 1.8;
+const WOOD_FROM = 13;
+const WOOD_SETBACK = { red_bull_ring: [44, 99], spa: [44, 69], suzuka: [44, 69] };
+const WOOD_BAND = {
+    monza: { tier: 1, from: 1230, to: 1420, setback: 44 },
+    spa: { tier: 0, from: 2160, to: 2850, setback: 69 },
+    villeneuve: { tier: 1, from: 3400, to: 4100, setback: 69 },
+};
+const WOOD_START_CLEAR = 80;
+
+/**
+ * Whether the session draws the visuals-v2 road (phase 3): the flag is on
+ * and the surface tier is not rescue. Mirrors mesh.js `phase3`.
+ *
+ * @param {{lowPower?: boolean, quality?: object|null, visualsV2?: boolean}} options
+ * @returns {boolean}
+ */
+export function v2Road(options) {
+    return options.visualsV2 === true && surfaceTierFor({ lowPower: options.lowPower === true, quality: options.quality ?? null }) !== 'R';
+}
+
+/**
+ * The night falloff of the ground's brightness (see NIGHT_GROUND).
+ *
+ * @param {number} edgeDistance Metres beyond the asphalt edge (negative on the road)
+ * @param {{at10: number, length: number, floor: number}} curve NIGHT_GROUND
+ * @returns {number} Multiplier 0..1 on the ground's colour
+ */
+export function nightGroundFade(edgeDistance, curve) {
+    const value = curve.at10 * Math.exp(-(edgeDistance - 10) / curve.length);
+
+    return value > 1 ? 1 : value < curve.floor ? curve.floor : value;
+}
+
+/**
+ * The night falloff on the verge ribbon's vertex colours (mesh.js
+ * buildVerge): per vertex e = |aLateral| − aHalfWidth, the neutral colour
+ * × nightGroundFade(e). Build time, once; the verge then meets the terrain
+ * (which starts where its skirt ends) at the same brightness. The floodlight
+ * on its first metres (nightFlood.js `edge`) is gone 2 m before that.
+ *
+ * @param {THREE.BufferGeometry} geometry With color, aLateral and aHalfWidth (mesh.js ribbonGeometry)
+ * @param {{at10: number, length: number, floor: number}} curve nightGroundCurve()
+ * @param {number} [edge] nightFlood.js `edge`: × this at the asphalt's edge
+ * @param {number} [reach] …and × 1 from here, metres from the edge
+ */
+export function fadeVergeForNight(geometry, curve, edge = 1, reach = NIGHT_GROUND_START.verge - 2) {
+    const colors = geometry.getAttribute('color');
+    const lateral = geometry.getAttribute('aLateral');
+    const half = geometry.getAttribute('aHalfWidth');
+    if (!colors || !lateral || !half) {
+        return;
+    }
+    for (let v = 0; v < colors.count; v++) {
+        const beyond = Math.abs(lateral.getX(v)) - half.getX(v);
+        const k = nightGroundFade(beyond, curve) * (1 + (edge - 1) * Math.min(1, Math.max(0, 1 - beyond / reach)));
+        colors.setXYZ(v, colors.getX(v) * k, colors.getY(v) * k, colors.getZ(v) * k);
+    }
+    colors.needsUpdate = true;
+}
+
+/**
+ * The night curve of a circuit's ground, or null by day: NIGHT_GROUND_LIT
+ * beside the visuals-v2 road on every tier, NIGHT_GROUND beside the pre-wave one.
+ *
+ * @param {import('./circuits.js').CircuitStyle} circuit
+ * @param {{lowPower?: boolean, quality?: object|null, visualsV2?: boolean}} [options] The track meshes' shared options
+ * @returns {{at10: number, length: number, floor: number}|null}
+ */
+export function nightGroundCurve(circuit, options = {}) {
+    if (circuit.atmosphere?.night !== true) {
+        return null;
+    }
+
+    return v2Road(options) ? NIGHT_GROUND_LIT[circuit.streetWalls === true ? 'street' : 'open'] : NIGHT_GROUND;
+}
+
+/**
+ * The multiplier on the asphalt's flat colour (mesh.js buildTrackMeshes):
+ * NIGHT_ROAD_GAIN at night on the pre-wave road, 1 otherwise (by day, and
+ * on the visuals-v2 road, whose maps carry its own level).
+ *
+ * @param {import('./circuits.js').CircuitStyle} circuit
+ * @param {{lowPower?: boolean, quality?: object|null, visualsV2?: boolean}} options The track meshes' shared options
+ * @returns {number}
+ */
+export function nightRoadGain(circuit, options = {}) {
+    return circuit.atmosphere?.night === true && !v2Road(options) ? NIGHT_ROAD_GAIN : 1;
+}
 
 /**
  * Настройки на релефа по вид терен — това, което circuit.look.terrain
@@ -130,20 +335,12 @@ export const TERRAIN_DEFAULTS = Object.freeze({
 });
 
 /**
- * Резервни стойности по slug за времето, докато atmosphere не е авторирал
- * circuit.look.terrain за всички писти — четат се само при липсващо поле.
+ * By slug, what circuit.look.terrain does not say (the look's own field wins).
  *
  * @type {Readonly<Record<string, Partial<{kind: 'grass'|'sand'|'mixed', scale: number, ridged: boolean, relief: number, stretch: number}>>>}
  */
 const FALLBACK_BY_SLUG = Object.freeze({
-    bahrain: { kind: 'sand' },
-    jeddah: { kind: 'sand' },
-    losail: { kind: 'sand' },
-    yas_marina: { kind: 'sand' },
-    zandvoort: { kind: 'mixed', scale: 0.45, stretch: 1.8 },
-    // Ардените и Щирия: дълги ридове, не търкалящи се хълмчета.
-    spa: { scale: 1.6, ridged: true },
-    red_bull_ring: { scale: 1.5, ridged: true },
+    zandvoort: { stretch: 1.8 },
 });
 
 /**
@@ -165,18 +362,9 @@ const FALLBACK_BY_SLUG = Object.freeze({
  * @returns {TerrainLook}
  */
 export function resolveTerrainLook(track, circuit) {
-    const authored = circuit.look?.terrain ?? {};
-    const fallback = FALLBACK_BY_SLUG[track.slug] ?? {};
-    const kind = authored.kind ?? fallback.kind ?? 'grass';
-    const defaults = TERRAIN_DEFAULTS[kind] ?? TERRAIN_DEFAULTS.grass;
+    const look = { kind: 'grass', ...FALLBACK_BY_SLUG[track.slug], ...circuit.look?.terrain };
 
-    return {
-        kind: TERRAIN_DEFAULTS[kind] ? kind : 'grass',
-        scale: positive(authored.scale ?? fallback.scale ?? defaults.scale, defaults.scale),
-        ridged: Boolean(authored.ridged ?? fallback.ridged ?? defaults.ridged),
-        relief: nonNegative(authored.relief ?? fallback.relief ?? defaults.relief, defaults.relief),
-        stretch: positive(authored.stretch ?? fallback.stretch ?? defaults.stretch, defaults.stretch),
-    };
+    return { ...TERRAIN_DEFAULTS[look.kind], ...look };
 }
 
 /**
@@ -231,21 +419,18 @@ export function groundY(track, sampler, i, offset) {
 /**
  * @typedef {object} TerrainSampler
  * @property {(x: number, z: number) => number} heightAt   Билинейна височина (вкл. външното спускане)
- * @property {(x: number, z: number) => number} height     Псевдоним на heightAt
- * @property {(x: number, z: number) => number} trackDistAt Разстояние до осевата линия, метри (билинейно)
+ * @property {(x: number, z: number) => number} drawnHeightAt The land as buildTerrain draws it: for whatever has to touch what one sees (house corners, trunks)
  * @property {(x: number, z: number) => number} edgeDistAt  Разстояние до ръба на асфалта (dist − полуширина), метри
+ * @property {(x: number, z: number) => number} woodAt     How dense a wood stands there, 0..1 (WOOD_FLOOR; 0 off the forest circuits)
  * @property {number} centerX
  * @property {number} centerZ
  * @property {number} sizeX   Ширина на вътрешната мрежа (bbox + 2·margin)
  * @property {number} sizeZ
  * @property {number} resX    Брой клетки по X
  * @property {number} resZ
- * @property {'low'|'medium'|'high'|'ultra'|'lowPower'} qualityProfile Construction-time LOD
- * @property {number} margin  Метри от bbox-а на трасето до ръба на вътрешната мрежа
- * @property {number} groundLevel Нивото на далечното поле
- * @property {THREE.Color} meanColor Средният процедурен цвят на терена (linear)
+ * @property {THREE.Color|null} vergeColor The verge's colour where the land meets it in the open by day, else null (linear)
+ * @property {THREE.Color} meanColor The land's one colour for the phone's sky fill (linear): the palette's mean, held near vergeColor (FILL_GAP)
  * @property {TerrainLook} look
- * @property {{minX: number, maxX: number, minZ: number, maxZ: number}} bounds Bbox на трасето
  */
 
 /**
@@ -262,7 +447,6 @@ export function groundY(track, sampler, i, offset) {
 export function createTerrainSampler(track, circuit, options = {}) {
     const { xs, zs, count } = track;
     const look = resolveTerrainLook(track, circuit);
-    const qualityProfile = terrainQualityProfile(options);
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -280,7 +464,7 @@ export function createTerrainSampler(track, circuit, options = {}) {
     const sizeZ = maxZ - minZ + margin * 2;
     const centerX = (minX + maxX) / 2;
     const centerZ = (minZ + maxZ) / 2;
-    const cell = CELL_TARGET[qualityProfile];
+    const cell = CELL_TARGET[terrainQualityProfile(options)];
     const resX = clampInt(Math.round(sizeX / cell), RES_MIN, RES_MAX);
     const resZ = clampInt(Math.round(sizeZ / cell), RES_MIN, RES_MAX);
     const nX = resX + 1;
@@ -295,28 +479,26 @@ export function createTerrainSampler(track, circuit, options = {}) {
     const halfExtentZ = (maxZ - minZ) / 2;
     const level = groundLevel(track, circuit);
     const amplitude = (circuit.terrain?.amplitude ?? 8) * look.relief;
+    const climb = circuit.terrain?.climb ?? 0;
     const rampNear = circuit.terrain?.rampNear ?? 60;
     const rampFar = circuit.terrain?.rampFar ?? 220;
-
-    // Потискане на релефа под водата на пристанището (Монако) — в мрежата,
-    // за да важи еднакво за терена И за обектите върху него.
-    const harbor = circuit.landmark?.type === 'harbor' ? harborFrame(track, circuit.landmark) : null;
 
     const heights = new Float32Array(nX * nZ);
     const dists = new Float32Array(nX * nZ);
     const edges = new Float32Array(nX * nZ);
-    const nearest = { dist: 0, half: 0, base: 0 };
+    const woods = circuit.look?.treeDensity >= WOOD_MIN_DENSITY ? new Float32Array(nX * nZ) : null;
+    const woodTier = options.lowPower ? 1 : 0;
+    const woodSetback = WOOD_SETBACK[track.slug]?.[woodTier] ?? WOOD_FROM;
+    const woodBand = WOOD_BAND[track.slug]?.tier === woodTier ? WOOD_BAND[track.slug] : null;
+    const pit = track.pitLane ?? {};
+    const nearest = { dist: 0, half: 0, base: 0, row: 0 };
     const reachBuffer = new Int32Array((count >> 1) + 1);
-    const base = new THREE.Color(circuit.terrain?.base ?? 0x24402a);
-    const accent = new THREE.Color(circuit.terrain?.accent ?? 0x315233);
-    const mean = new THREE.Color(0, 0, 0);
-    const mixed = new THREE.Color();
 
     for (let iz = 0; iz < nZ; iz++) {
         for (let ix = 0; ix < nX; ix++) {
             const x = x0 + ix * stepX;
             const z = z0 + iz * stepZ;
-            trackBaseAt(track, x, z, nearest, reachBuffer);
+            trackBaseAt(track, x, z, nearest, reachBuffer, climb);
 
             // Релефът гасне към ръба на полето, за да няма какво да „пада" в
             // спускането отвъд него (ръбът е равен на нивото на банкета).
@@ -325,28 +507,31 @@ export function createTerrainSampler(track, circuit, options = {}) {
             const ramp = smoothstep(rampNear, rampFar, nearest.dist);
             const relief = (reliefNoise(x, z, look) - 0.3) * amplitude * ramp * edgeFade;
 
-            let h = nearest.base + relief;
-
-            if (harbor) {
-                const local = harbor.toLocal(x, z);
-                const outside = Math.max(Math.abs(local.u) - harbor.halfW, Math.abs(local.v) - harbor.halfD);
-                if (outside < 40) {
-                    // Плавно снишаване към дъното на залива.
-                    const sink = 1 - clamp01(outside / 40);
-                    h = Math.min(h, h * (1 - sink) + (harbor.waterY - 2.5) * sink);
-                }
-            }
-
             const node = iz * nX + ix;
-            heights[node] = h;
+            heights[node] = nearest.base + relief;
             dists[node] = nearest.dist;
             edges[node] = nearest.dist - nearest.half;
-
-            mixed.copy(base).lerp(accent, macroTone(x, z));
-            mean.add(mixed);
+            if (woods) {
+                // The start straight runs three rows past either end of the pit lane.
+                const byStart = nearest.dist < WOOD_START_CLEAR && (nearest.row - pit.from + count) % count < pit.to - pit.from;
+                const u = (x + 3000) / 180;
+                const v = (z - 3000) / 180;
+                const forest = noise2(u, v) * 0.65 + noise2(u * 2.7 + 11, v * 2.7 - 7) * 0.35;
+                const along = nearest.row * track.spacing;
+                const woodFrom = woodBand && along >= woodBand.from && along <= woodBand.to ? woodBand.setback : woodSetback;
+                woods[node] = byStart ? 0 : smoothstep(0.4, 0.64, forest) * smoothstep(woodFrom, woodFrom + 20, edges[node]);
+            }
         }
     }
-    mean.multiplyScalar(1 / (nX * nZ));
+
+    // Both before anything reads the grid, so the terrain and all that stands
+    // on it take the same ground.
+    const grid = { x0, z0, stepX, stepZ, nX, heights, dists };
+    const beds = [...(circuit.landmark?.type === 'harbor' ? [circuit.landmark] : []), ...(circuit.waterBeds ?? [])];
+    if (beds.length > 0) {
+        digBeds(track, beds, grid);
+    }
+    clearRoad(track, grid, climb > 0 ? BANK_CLEAR : ROAD_CLEAR);
 
     const bilinear = (grid, x, z) => {
         const u = Math.min(resX - 1e-6, Math.max(0, (x - x0) / stepX));
@@ -367,6 +552,18 @@ export function createTerrainSampler(track, circuit, options = {}) {
         return a + (b - a) * fz;
     };
 
+    // The full verge meets the land in the open; the short one of a street circuit (mesh.js STREET_VERGE; not with a
+    // harbour) ends behind the wall, out of sight. At night the lit sand stays sand. On a phone Monaco's land keeps the
+    // tone of its streets: with the verge's it was a dark pit there. On desktops the street fence's wire would flash
+    // against so light a land (the flash windows 500, 2,500 and 3,000 of its lap).
+    const meetsVerge = !nightGroundCurve(circuit) && (circuit.streetWalls !== true || (circuit.landmark?.type === 'harbor' && options.lowPower !== true));
+    const vergeColor = meetsVerge ? new THREE.Color(GRASS_MEAN).multiply(new THREE.Color(circuit.grassTint ?? 0xffffff)) : null;
+    // The two ends of the palette weigh the same over the whole field (macroTone).
+    const meanColor = new THREE.Color(circuit.terrain?.base ?? 0x24402a).lerp(new THREE.Color(circuit.terrain?.accent ?? 0x315233), 0.5);
+    if (vergeColor) {
+        meanColor.lerp(vergeColor, clamp01(1 - FILL_GAP / Math.abs(meanColor.g - vergeColor.g)));
+    }
+
     const heightAt = (x, z) => {
         const inner = bilinear(heights, x, z);
         const outside = Math.max(0, x0 - x, x - x1, z0 - z, z - z1);
@@ -379,6 +576,28 @@ export function createTerrainSampler(track, circuit, options = {}) {
         return inner + (level - inner) * smoothstep(0, OUTER_FADE, outside);
     };
 
+    // buildTerrain cuts every cell into two triangles, from h10 to h01. Beside
+    // a slope they lie metres off the bilinear surface. Nothing stands on the
+    // rings beyond the field, so there the two are one.
+    const drawnHeightAt = (x, z) => {
+        const u = (x - x0) / stepX;
+        const v = (z - z0) / stepZ;
+        const ix = Math.floor(u);
+        const iz = Math.floor(v);
+        if (ix < 0 || iz < 0 || ix >= resX || iz >= resZ) {
+            return heightAt(x, z);
+        }
+        const fx = u - ix;
+        const fz = v - iz;
+        const node = iz * nX + ix;
+        const h10 = heights[node + 1];
+        const h01 = heights[node + nX];
+
+        return fx + fz <= 1
+            ? heights[node] * (1 - fx - fz) + h10 * fx + h01 * fz
+            : heights[node + nX + 1] * (fx + fz - 1) + h10 * (1 - fz) + h01 * (1 - fx);
+    };
+
     return {
         sizeX,
         sizeZ,
@@ -386,16 +605,13 @@ export function createTerrainSampler(track, circuit, options = {}) {
         centerZ,
         resX,
         resZ,
-        qualityProfile,
-        margin,
-        groundLevel: level,
-        meanColor: mean,
+        vergeColor,
+        meanColor,
         look,
-        bounds: { minX, maxX, minZ, maxZ },
         heightAt,
-        height: heightAt,
-        trackDistAt: (x, z) => bilinear(dists, x, z),
+        drawnHeightAt,
         edgeDistAt: (x, z) => bilinear(edges, x, z),
+        woodAt: (x, z) => (woods ? bilinear(woods, x, z) : 0),
     };
 }
 
@@ -403,11 +619,7 @@ export function createTerrainSampler(track, circuit, options = {}) {
  * @typedef {object} TerrainLayer
  * @property {THREE.Group} group
  * @property {THREE.Mesh} mesh
- * @property {{terrain: THREE.Material}} materials  Материалът за applySurfaceShaders / текстуриране
- * @property {'grass'|'sand'|'mixed'} kind  'sand' → подай сета на чакъла, иначе на тревата
- * @property {THREE.Color} tint  Тонът на вержа, с който теренът се снажда
- * @property {boolean} textured
- * @property {(textures: {map?: THREE.Texture|null, normalMap?: THREE.Texture|null, roughnessMap?: THREE.Texture|null}) => boolean} setTextures
+ * @property {{terrain: THREE.Material}} materials  Материалът за applySurfaceShaders
  * @property {(dt: number, camera: THREE.Camera) => void} update
  * @property {() => void} dispose
  */
@@ -415,30 +627,13 @@ export function createTerrainSampler(track, circuit, options = {}) {
 /**
  * Строи теренния меш върху възлите на семплера + външните пръстени.
  *
- * Вертекс цветовете идват в два комплекта: процедурен (абсолютната палитра
- * base/accent — вижда се, докато няма текстура или ако тя не дойде навреме)
- * и тонален (тонът на вержа близо до асфалта, макро-вариация на палитрата
- * далече — множител върху текстурата). setTextures превключва към втория в
- * същия буфер (без нов GL буфер, без теч).
- *
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
  * @param {TerrainSampler} sampler
- * @param {{
- *   lowPower?: boolean,
- *   quality?: object,
- *   materials?: {terrain?: THREE.Material},
- *   textures?: {map?: THREE.Texture|null, normalMap?: THREE.Texture|null, roughnessMap?: THREE.Texture|null},
- *   tint?: number|THREE.Color,
- * }} [options]
+ * @param {{lowPower?: boolean, quality?: object}} [options]
  * @returns {TerrainLayer}
  */
 export function buildTerrain(track, circuit, sampler, options = {}) {
-    const lowPower = options.lowPower === true;
-    const look = sampler.look ?? resolveTerrainLook(track, circuit);
-    const kind = look.kind;
-    const tint = new THREE.Color(options.tint ?? (kind === 'sand' ? SAND_TINT : (circuit.grassTint ?? 0xffffff)));
-
     // Координатни оси: вътрешните възли на семплера + пръстените навън.
     const x0 = sampler.centerX - sampler.sizeX / 2;
     const z0 = sampler.centerZ - sampler.sizeZ / 2;
@@ -449,23 +644,23 @@ export function buildTerrain(track, circuit, sampler, options = {}) {
     const vertexCount = nX * nZ;
 
     const positions = new Float32Array(vertexCount * 3);
-    const uvs = new Float32Array(vertexCount * 2);
-    const trackDist = new Float32Array(vertexCount);
-    const procedural = new Float32Array(vertexCount * 3);
-    const tonal = new Float32Array(vertexCount * 3);
+    const colors = new Float32Array(vertexCount * 3);
 
     const base = new THREE.Color(circuit.terrain?.base ?? 0x24402a);
     const accent = new THREE.Color(circuit.terrain?.accent ?? 0x315233);
     const mixed = new THREE.Color();
-    // Далечният тон: палитрата като ОТНОШЕНИЕ accent/base върху тона на
-    // вержа — пази яркостта на текстурата, носи само характера на палитрата.
-    const ratio = new THREE.Color(
-        safeRatio(accent.r, base.r),
-        safeRatio(accent.g, base.g),
-        safeRatio(accent.b, base.b)
-    );
-    // При смесен терен (дюни с трева) вариацията е по-груба — петна пясък.
-    const ratioWeight = kind === 'mixed' ? 1 : 0.6;
+    // Night: the floodlit ribbon in a dark land (NIGHT_GROUND). A street
+    // circuit's ground is the city's grey by the road (W6.1), day and night.
+    const nightCurve = nightGroundCurve(circuit, options);
+    const urban = circuit.streetWalls === true ? new THREE.Color(nightCurve ? URBAN_GREY : URBAN_PAVING) : null;
+    const verge = sampler.vergeColor;
+    const floor = new THREE.Color(WOOD_FLOOR);
+    // The green channel stands for the luminance: the same swing on dark grass and on pale sand.
+    const swing = PATCH_SWING / base.g;
+    const nightStart = circuit.streetWalls === true ? NIGHT_GROUND_START.street : NIGHT_GROUND_START.verge;
+
+    // The light nature's floor under the trees (lightNature.js patchLand).
+    const woods = options.nature?.line.ground ? new Float32Array(nX * nZ) : null;
 
     let v = 0;
     for (let iz = 0; iz < nZ; iz++) {
@@ -478,30 +673,24 @@ export function buildTerrain(track, circuit, sampler, options = {}) {
             positions[p + 1] = sampler.heightAt(x, z);
             positions[p + 2] = z;
 
-            uvs[v * 2] = x / TILE_METRES;
-            uvs[v * 2 + 1] = z / TILE_METRES;
-            // Разстояние до осевата линия за шейдъра на настилките (гасене на
-            // детайла/мрамора с отдалечаване от трасето).
-            trackDist[v] = sampler.trackDistAt(x, z);
-
-            const tone = macroTone(x, z);
-            const shade = 0.92 + hashNoise(v) * 0.16;
-            mixed.copy(base).lerp(accent, tone);
-            procedural[p] = clamp01(mixed.r * shade);
-            procedural[p + 1] = clamp01(mixed.g * shade);
-            procedural[p + 2] = clamp01(mixed.b * shade);
-
-            // В първите метри от асфалта — точно тонът на вержа (без шейд,
-            // вержът няма вертекс-вариация след текстурирането); навън
-            // макро-вариацията влиза плавно.
-            const far = smoothstep(6, 30, sampler.edgeDistAt(x, z));
-            const rr = 1 + (ratio.r - 1) * tone * ratioWeight;
-            const rg = 1 + (ratio.g - 1) * tone * ratioWeight;
-            const rb = 1 + (ratio.b - 1) * tone * ratioWeight;
-            const s = 1 + (shade - 1) * far;
-            tonal[p] = clamp01(tint.r * (1 + (rr - 1) * far) * s);
-            tonal[p + 1] = clamp01(tint.g * (1 + (rg - 1) * far) * s);
-            tonal[p + 2] = clamp01(tint.b * (1 + (rb - 1) * far) * s);
+            const edge = sampler.edgeDistAt(x, z);
+            mixed.copy(base).lerp(accent, macroTone(x, z));
+            mixed.multiplyScalar(1 + (noise2(x / PATCH_METRES, z / PATCH_METRES) - 0.5) * swing);
+            const wood = sampler.woodAt(x, z);
+            mixed.lerp(floor, WOOD_SHARE * wood);
+            if (woods) {
+                woods[v] = wood;
+            }
+            if (urban) {
+                mixed.lerp(urban, 1 - smoothstep(0, URBAN_REACH, edge));
+            }
+            if (verge) {
+                mixed.lerp(verge, 1 - smoothstep(VERGE_KEPT, VERGE_GONE, edge));
+            }
+            if (nightCurve) {
+                mixed.multiplyScalar(nightGroundFade(Math.max(edge, nightStart), nightCurve));
+            }
+            mixed.toArray(colors, p);
         }
     }
 
@@ -528,24 +717,21 @@ export function buildTerrain(track, circuit, sampler, options = {}) {
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geometry.setAttribute('aTrackDist', new THREE.BufferAttribute(trackDist, 1));
-    const colorAttribute = new THREE.BufferAttribute(procedural, 3);
-    geometry.setAttribute('color', colorAttribute);
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    if (woods) {
+        geometry.setAttribute('aWood', new THREE.BufferAttribute(woods, 1));
+    }
     geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
 
     // Телефон: Lambert — матова далечна повърхност без специкуларен лоб,
     // около половината фрагментна цена на Standard върху най-големия меш в
     // сцената. dithering маха 8-битовите ивици на замъгления далечен терен.
-    const ownsMaterial = !options.materials?.terrain;
-    const material =
-        options.materials?.terrain ??
-        (lowPower
-            ? new THREE.MeshLambertMaterial({ vertexColors: true, dithering: true })
-            : new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 1, dithering: true }));
-    material.name = material.name || 'terrain';
+    const material = options.lowPower === true
+        ? new THREE.MeshLambertMaterial({ vertexColors: true, dithering: true })
+        : new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 1, dithering: true });
+    material.name = 'terrain';
 
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = 'terrain';
@@ -554,64 +740,26 @@ export function buildTerrain(track, circuit, sampler, options = {}) {
     mesh.frustumCulled = false;
     mesh.castShadow = false;
     mesh.receiveShadow = true;
-    mesh.userData.surface = kind === 'sand' ? 'sand' : 'terrain';
 
     const group = new THREE.Group();
     group.name = 'terrain-layer';
     group.add(mesh);
 
-    const layer = {
+    return {
         group,
         mesh,
         materials: { terrain: material },
-        kind,
-        tint,
-        textured: false,
-
-        setTextures(textures = {}) {
-            if (!textures.map) {
-                return false;
-            }
-            material.map = textures.map;
-            material.normalMap = textures.normalMap ?? null;
-            material.roughnessMap = textures.roughnessMap ?? null;
-            // Споделен материал (напр. този на вержа) пази своя тон и режим
-            // на цветовете — тях ги управлява собственикът му.
-            if (ownsMaterial) {
-                material.vertexColors = true;
-                material.color.set(0xffffff);
-            }
-            material.needsUpdate = true;
-
-            if (!layer.textured) {
-                colorAttribute.array.set(tonal);
-                colorAttribute.needsUpdate = true;
-                layer.textured = true;
-            }
-
-            return true;
-        },
 
         // Теренът е статичен; методът е част от общия договор на слоевете
         // (buildX → {group, update, dispose}), за да ги обхожда интеграторът
         // еднакво.
         update() {},
 
-        // Картите не са наши: делят се с вержа и ги освобождава пътят на
-        // Game.dispose (DISPOSABLE_MAPS по всеки материал в сцената).
         dispose() {
             geometry.dispose();
-            if (ownsMaterial) {
-                material.dispose();
-            }
+            material.dispose();
         },
     };
-
-    if (options.textures) {
-        layer.setTextures(options.textures);
-    }
-
-    return layer;
 }
 
 // ── Геометрични помощници ────────────────────────────────────────────────
@@ -648,6 +796,14 @@ const SAME_SECTION = 40;
 const SECTION_REACH = 60;
 
 /**
+ * Past the verge and its skirt of a lower part of the lap the land may climb
+ * again (`terrain.climb` in circuits.js, metres a metre; absent, it stays
+ * down as far as SECTION_REACH). Without it Suzuka's upper leg ran 450 m long
+ * six metres over the land beside it.
+ */
+const CLIMB_FROM = 13;
+
+/**
  * ±редове около най-близката точка, в които вдлъбнатина на профила сваля
  * базата (≈ една клетка на мрежата при 4 m стъпка).
  */
@@ -665,8 +821,8 @@ const FOLD_RATIO = 0.75;
 /**
  * Множител на наклона на банкинга отвъд ръба на банкета, от ниската страна
  * (петата на насипа е стръмна и гасне до 50 m). При 3 билинейната хорда на
- * 20 m мрежа остава под вътрешния ръб на 18° завой; на 26 m (телефон)
- * остават единични редове до ~1 m — виж ограниченията.
+ * 20 m мрежа остава под вътрешния ръб на 18° завой. What still stands over the
+ * road or the verge, clearRoad takes down.
  */
 const BANK_TAIL = 3;
 
@@ -694,10 +850,11 @@ const BANK_TAIL = 3;
  * @param {import('./track.js').Track} track
  * @param {number} x
  * @param {number} z
- * @param {{dist: number, half: number, base: number}} out
+ * @param {{dist: number, half: number, base: number, row: number}} out
  * @param {Int32Array} reachBuffer Скреч за индексите в обсег (≥ count / 2 + 1)
+ * @param {number} climb How steeply the land rises away from a lower part of the lap (CLIMB_FROM)
  */
-function trackBaseAt(track, x, z, out, reachBuffer) {
+function trackBaseAt(track, x, z, out, reachBuffer, climb) {
     const { xs, ys, zs, nx, nz, halfWidths, bankSlope, spacing, count } = track;
     const reachSq = SECTION_REACH * SECTION_REACH;
 
@@ -803,12 +960,13 @@ function trackBaseAt(track, x, z, out, reachBuffer) {
             continue;
         }
         const lat = dx * nx[i] + dz * nz[i];
-        const candidate = sectionBase(ys[i], d, halfWidths[i], lat, bankSlope[i]);
+        const candidate = sectionBase(ys[i], d, halfWidths[i], lat, bankSlope[i]) + Math.max(0, d - halfWidths[i] - CLIMB_FROM) * climb;
         if (candidate < base) {
             base = candidate;
         }
     }
 
+    out.row = bestI;
     out.dist = dist;
     out.half = half;
     out.base = base;
@@ -846,14 +1004,133 @@ function sectionBase(y, dist, half, lateral, bank) {
 }
 
 /**
- * Локалната рамка на пристанището (Монако) — копие на decor.js harborFrame,
- * само за потъването на терена. Ако водната плоскост/яхтите се преместят,
- * трябва да се премести и това (waterY, width, depth в circuits.js).
+ * @typedef {object} TerrainGrid
+ * @property {number} x0 The first node's place
+ * @property {number} z0
+ * @property {number} stepX
+ * @property {number} stepZ
+ * @property {number} nX Nodes in a row
+ * @property {Float32Array} heights
+ * @property {Float32Array} dists From the centreline, metres
+ */
+
+/**
+ * Walks the lap every half row (the ribbons run straight from row to row) and
+ * every metre or less across the road and `reach` metres beside it, and hands
+ * over the drawn triangle under each point (buildTerrain cuts a cell along
+ * b–c): its nodes, the point's weights in it, and the height of the asphalt
+ * or, from its edge out, of the lowest verge (mesh.js grassLow).
  *
  * @param {import('./track.js').Track} track
- * @param {{along: number, side: number, dist: number, width: number, depth: number, waterY: number}} cfg
+ * @param {TerrainGrid} grid
+ * @param {number} reach
+ * @param {(nodes: number[], weights: number[], surface: number) => void} visit The two arrays are reused
  */
-function harborFrame(track, cfg) {
+function walkRoad(track, grid, reach, visit) {
+    const { xs, ys, zs, nx, nz, halfWidths, bankSlope, count } = track;
+    const nodes = [0, 0, 0];
+    const weights = [0, 0, 0];
+
+    for (let r = 0; r < count * 2; r++) {
+        const i = r >> 1;
+        const j = (i + (r & 1)) % count;
+        const half = (halfWidths[i] + halfWidths[j]) / 2;
+        const across = Math.ceil(half);
+        // Where the banking changes, a quad between two rows is twisted, and
+        // drawn as two triangles its middle can lie this much lower.
+        const twist = (Math.abs(bankSlope[i] - bankSlope[j]) * half) / 2;
+
+        for (let q = -across - reach; q <= across + reach; q++) {
+            const out = Math.abs(q) - across;
+            const offset = Math.sign(q) * (half + (out < 0 ? (out * half) / across : out));
+            const u = ((xs[i] + xs[j] + (nx[i] + nx[j]) * offset) / 2 - grid.x0) / grid.stepX;
+            const v = ((zs[i] + zs[j] + (nz[i] + nz[j]) * offset) / 2 - grid.z0) / grid.stepZ;
+            const fx = u - Math.floor(u);
+            const fz = v - Math.floor(v);
+            const a = Math.floor(v) * grid.nX + Math.floor(u);
+            const near = fx + fz <= 1;
+
+            nodes[0] = near ? a : a + grid.nX + 1;
+            nodes[1] = a + 1;
+            nodes[2] = a + grid.nX;
+            weights[1] = near ? fx : 1 - fz;
+            weights[2] = near ? fz : 1 - fx;
+            weights[0] = 1 - weights[1] - weights[2];
+            visit(nodes, weights, (ys[i] + ys[j] - (bankSlope[i] + bankSlope[j]) * offset) / 2 - twist + (out < 0 ? 0 : Y_GRASS - out * RUNOFF_DROP));
+        }
+    }
+}
+
+/**
+ * The ground comes off the road (step 7 W6). Between two nodes 18–30 m
+ * apart the ground is flat, so it cut through a banked road (Zandvoort) or
+ * one that dips (Spa on phones), and lay over the verge. Wherever a triangle
+ * comes nearer than ROAD_CLEAR to the road or the verge from below, its nodes
+ * go down by the smallest step that clears the point, those by the
+ * centreline first (ROAD_EASE), so the land beside the verge keeps its
+ * height. Nodes only ever go down: one walk clears every point.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {TerrainGrid} grid
+ * @param {number} clear Metres the ground stays under the surface
+ */
+function clearRoad(track, grid, clear) {
+    const { heights, dists } = grid;
+    walkRoad(track, grid, RUNOFF_WIDTH, (nodes, weights, surface) => {
+        const over = heights[nodes[0]] * weights[0] + heights[nodes[1]] * weights[1] + heights[nodes[2]] * weights[2] - surface + clear;
+        if (over > 0) {
+            const ease = nodes.map((node, k) => weights[k] / (1 + (dists[node] / ROAD_EASE) ** 4));
+            const step = over / (ease[0] * weights[0] + ease[1] * weights[1] + ease[2] * weights[2]);
+            nodes.forEach((node, k) => {
+                heights[node] -= ease[k] * step;
+            });
+        }
+    });
+}
+
+/**
+ * Sinks the ground under water: Monaco's harbour and every rectangle of the
+ * circuit's `waterBeds` (circuits.js), to BED_DEPTH under the bed's waterY,
+ * up a bank of the bed's own width (`bank`). In the grid, so the terrain and
+ * what stands on it agree. A node of a triangle under the road, its verge or
+ * the verge's skirt stays: one sunk node takes the ground down for a whole
+ * cell round it, whatever the bank's width, and no bed may take it from under
+ * the road.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {Array<{along: number, side: number, dist: number, width: number, depth: number, waterY: number, bank?: number}>} beds
+ * @param {TerrainGrid} grid
+ */
+function digBeds(track, beds, grid) {
+    const { heights, nX } = grid;
+    const kept = new Uint8Array(heights.length);
+    walkRoad(track, grid, RUNOFF_WIDTH + SKIRT_WIDTH, (nodes) => {
+        for (const node of nodes) {
+            kept[node] = 1;
+        }
+    });
+    for (const bed of beds) {
+        const outsideOf = bedFrame(track, bed);
+        const bank = bed.bank ?? BED_BANK;
+        heights.forEach((height, node) => {
+            const outside = outsideOf(grid.x0 + (node % nX) * grid.stepX, grid.z0 + Math.floor(node / nX) * grid.stepZ);
+            if (outside < bank && !kept[node]) {
+                const sink = 1 - clamp01(outside / bank);
+                heights[node] = Math.min(height, height * (1 - sink) + (bed.waterY - BED_DEPTH) * sink);
+            }
+        });
+    }
+}
+
+/**
+ * A water bed's rectangle in the frame of trackDressing.js harborFrame, which
+ * lays Monaco's water: width along the track's normal, depth along its tangent.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {{along: number, side: number, dist: number, width: number, depth: number}} cfg
+ * @returns {(x: number, z: number) => number} Metres outside the rectangle, negative inside
+ */
+function bedFrame(track, cfg) {
     const { xs, zs, tx, tz, nx, nz, spacing, count } = track;
     const steps = cfg.along / spacing;
     const base = Math.floor(steps);
@@ -865,17 +1142,11 @@ function harborFrame(track, cfg) {
     const cx = px + nx[i] * cfg.side * cfg.dist;
     const cz = pz + nz[i] * cfg.side * cfg.dist;
 
-    return {
-        halfW: cfg.width / 2,
-        halfD: cfg.depth / 2,
-        waterY: cfg.waterY,
-        // u по нормалата (сравнява се с halfW), v по тангентата (с halfD).
-        toLocal(x, z) {
-            const dx = x - cx;
-            const dz = z - cz;
+    return (x, z) => {
+        const dx = x - cx;
+        const dz = z - cz;
 
-            return { u: dx * nx[i] + dz * nz[i], v: dx * tx[i] + dz * tz[i] };
-        },
+        return Math.max(Math.abs(dx * nx[i] + dz * nz[i]) - cfg.width / 2, Math.abs(dx * tx[i] + dz * tz[i]) - cfg.depth / 2);
     };
 }
 
@@ -911,11 +1182,11 @@ function reliefNoise(x, z, look) {
  */
 function macroTone(x, z) {
     const n =
-        noise2((x + 4096) / 340, (z - 4096) / 340) * 0.55 +
-        noise2((x + 4096) / 110, (z - 4096) / 110) * 0.3 +
-        noise2((x + 4096) / 34, (z - 4096) / 34) * 0.15;
+        noise2((x + 4096) / 340, (z - 4096) / 340) * 0.4 +
+        noise2((x + 4096) / 110, (z - 4096) / 110) * 0.25 +
+        noise2((x + 4096) / PATCH_METRES, (z - 4096) / PATCH_METRES) * 0.35;
 
-    return clamp01(n * 1.5 - 0.25);
+    return clamp01(n * 2 - 0.5);
 }
 
 /**
@@ -931,7 +1202,7 @@ function hashNoise(n) {
 }
 
 /** Двумерен value noise с билинейна интерполация, детерминиран. */
-function noise2(x, z) {
+export function noise2(x, z) {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
     const fx = x - ix;
@@ -965,22 +1236,4 @@ function clamp01(v) {
 
 function clampInt(v, min, max) {
     return Math.max(min, Math.min(max, Math.round(v)));
-}
-
-/** Число > 0 или резервът (пази от NaN/0 от непълен look). */
-function positive(v, fallback) {
-    return Number.isFinite(v) && v > 0 ? v : fallback;
-}
-
-function nonNegative(v, fallback) {
-    return Number.isFinite(v) && v >= 0 ? v : fallback;
-}
-
-/** Отношение на канали, ограничено, за да не избухва при почти черна база. */
-function safeRatio(a, b) {
-    if (b < 0.02) {
-        return 1;
-    }
-
-    return Math.min(1.5, Math.max(0.6, a / b));
 }

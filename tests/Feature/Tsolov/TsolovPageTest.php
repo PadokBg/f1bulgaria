@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use App\Models\F2Driver;
+use App\Models\F2Season;
 use Inertia\Testing\AssertableInertia as Assert;
 
 it('страницата на Цолов връща 200 и рендира профила', function () {
@@ -73,4 +75,25 @@ it('сервира файла директно, не (потенциално с�
 it('страницата рендира титлите', function () {
     $this->get('/tsolov')
         ->assertInertia(fn (Assert $page) => $page->has('profile.titles', 2));
+});
+
+it('пази последното класиране, когато новият сезон още е празен', function () {
+    $finished = F2Season::create(['year' => 2026, 'is_current' => false]);
+    F2Season::create(['year' => 2027, 'is_current' => true]);
+
+    foreach ([['gabriele-mini', 'Gabriele', 'Minì', 1, 231], ['nikola-tsolov', 'Nikola', 'Tsolov', 2, 220]] as [$slug, $first, $last, $position, $points]) {
+        F2Driver::create([
+            'f2_season_id' => $finished->id,
+            'first_name' => $first,
+            'last_name' => $last,
+            'slug' => $slug,
+            'position' => $position,
+            'points' => $points,
+        ]);
+    }
+
+    $this->get('/tsolov')
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('profile.season_stats.points', 220)
+            ->where('profile.season_stats.championship_position', 2));
 });

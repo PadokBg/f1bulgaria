@@ -19,3 +19,20 @@ export function isMobileDevice() {
         (navigator.maxTouchPoints > 0 && window.matchMedia('(pointer: coarse)').matches)
     );
 }
+
+/**
+ * Груба евристика за слабо устройство (телефон / малко CPU ядра) — ползва се, за
+ * да се смъкне post-processing-ът там, където fill-rate-ът е тесен. Мобилната
+ * преценка е ОБЩАТА с Vue (isMobileDevice) — иначе iPad получаваше десктоп рендер
+ * (composer, HDRI, 1024 сенки) с мобилни контроли. Game.js решава с нея, а
+ * лобито пита същото, преди да изтегли природата (naturePrefetch.js).
+ *
+ * @returns {boolean}
+ */
+export function isLowPowerDevice() {
+    const fewCores = (navigator.hardwareConcurrency || 8) <= 4;
+    const memory = Number(navigator.deviceMemory);
+    const lowMemory = Number.isFinite(memory) && memory > 0 && memory <= 4;
+
+    return isMobileDevice() || fewCores || lowMemory;
+}

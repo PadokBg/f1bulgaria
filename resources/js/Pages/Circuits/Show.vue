@@ -5,6 +5,7 @@ import CircuitRecords from '@/Components/Circuit/CircuitRecords.vue';
 import CircuitTechnical from '@/Components/Circuit/CircuitTechnical.vue';
 import RecentWinners from '@/Components/Circuit/RecentWinners.vue';
 import FlagIcon from '@/Components/FlagIcon.vue';
+import GameTrackStrip from '@/Components/Races/GameTrackStrip.vue';
 import TableShell from '@/Components/UI/TableShell.vue';
 import PublicLayout from '@/Layouts/PublicLayout.vue';
 import { NEUTRAL_DOT_COLOR } from '@/utils/racing';
@@ -19,6 +20,7 @@ defineProps({
     records: Object,
     lastRace: Object,
     f2Winners: { type: Array, default: () => [] },
+    gameTrack: { type: Object, default: null },
 });
 </script>
 
@@ -30,6 +32,13 @@ defineProps({
         <div class="mt-3">
             <CircuitHero :circuit="circuit" :technical="technical" />
         </div>
+
+        <!-- The circuit is in the game: the race page's strip, linked with
+             src=circuit. Absent while the game is off. -->
+        <GameTrackStrip v-if="gameTrack" :track="gameTrack" :href="gameTrack.url" class="mt-8">
+            🎮 Тази писта я има в играта, построена по карта, с истинските ѝ завои.
+            Карай {{ gameTrack.name }} в браузъра, без инсталация.
+        </GameTrackStrip>
 
         <!-- Технически данни -->
         <div v-if="technical" class="mt-8">

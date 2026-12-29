@@ -107,7 +107,8 @@ class LivePredictionService
 
                 return [
                     'user_id' => $prediction->user_id,
-                    'name' => $prediction->user?->name ?? 'Изтрит профил',
+                    // A public board: „Иван П.", never the full users.name (owner decision 23.09).
+                    'name' => $prediction->user?->publicName() ?? 'Изтрит профил',
                     'avatar' => $prediction->user?->avatar_path,
                     'points' => array_sum($breakdown),
                     'breakdown' => $breakdown,

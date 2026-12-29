@@ -21,6 +21,10 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Mail;
 
 beforeEach(function () {
+    // The command only sends inside its daytime window (Europe/Sofia), so pin the clock to midday; otherwise the
+    // suite fails whenever it runs at night. Tests that exercise the window travel explicitly.
+    $this->travelTo(now('Europe/Sofia')->setTime(12, 0));
+
     $this->season = Season::factory()->create(['is_current' => true]);
     $this->race = Race::factory()->create([
         'season_id' => $this->season->id,

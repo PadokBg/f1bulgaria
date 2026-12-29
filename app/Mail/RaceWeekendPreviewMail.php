@@ -22,6 +22,7 @@ class RaceWeekendPreviewMail extends Mailable
      * @param  string|null  $deadline  краен срок за прогнози (софийско време)
      * @param  string|null  $unsubscribeToken  токен за отписване (само за бюлетинни абонати)
      * @param  string|null  $userUnsubscribeUrl  signed линк за спиране на имейлите (само за потребители с акаунт)
+     * @param  array{track: string, url: string, target: string|null, first_time_free: bool, before_qualifying: bool, desktop_hint: bool}|null  $game  the game line (null when the game has no such track or is off)
      */
     public function __construct(
         public Race $race,
@@ -30,6 +31,7 @@ class RaceWeekendPreviewMail extends Mailable
         public ?string $deadline = null,
         public ?string $unsubscribeToken = null,
         public ?string $userUnsubscribeUrl = null,
+        public ?array $game = null,
     ) {}
 
     public function envelope(): Envelope

@@ -1,0 +1,2819 @@
+{
+ "_note": "mm, FIA car coords (X rearward, Y right, Z up, Z=0 plank top). X origin = front axle. Source: FIA 2026 F1 Regs Section C Issue 20 (2026-08-05). DESIGN = our choice inside the reg range; _est = estimate.",
+ "planes_abs_X": {
+  "XA": -100,
+  "XF": 0,
+  "XC": 1830,
+  "XPU": 2210,
+  "XR": 3400,
+  "XDIF": 3400
+ },
+ "legality_setup": {
+  "front_wheel_centre_Z": 305,
+  "rear_wheel_centre_Z": 255,
+  "front_tyre_d": 705,
+  "rear_tyre_d": 710,
+  "ground_Z_at_front_axle": -47.5,
+  "ground_Z_at_rear_axle": -100.0,
+  "static_rake_deg": 0.88,
+  "front_camber_deg": -3,
+  "rear_camber_deg": -1,
+  "plank_bottom_Z": -10
+ },
+ "wheels": {
+  "front_rim_inboard_plane_Y_max": 603,
+  "rear_rim_inboard_plane_Y_max": 525,
+  "front_rim_overall_width_ref": 334,
+  "rear_rim_overall_width_ref": 420.3,
+  "front_tyre_mounting_width": 315,
+  "rear_tyre_mounting_width": 401.3,
+  "rim_lip_outer_d": 496,
+  "rim_bead_d": 462.5,
+  "front_tyre": {
+   "d": 705,
+   "w": 280
+  },
+  "rear_tyre": {
+   "d": 710,
+   "w": 375
+  },
+  "approx_front_track": 1540.0,
+  "approx_rear_track": 1470.3,
+  "wheel_nut_max_od": 105,
+  "wheel_nut_max_len": 75
+ },
+ "overall": {
+  "bodywork_half_width_max": 950,
+  "nose_tip_X_range": [
+   -1300,
+   -1200
+  ],
+  "rear_most_X_approx": 4160,
+  "length_max_approx": 5460
+ },
+ "nose_and_chassis": {
+  "nose_underside_min_Z": {
+   "X": [
+    -1300,
+    -1000,
+    0,
+    955
+   ],
+   "Z": [
+    125,
+    125,
+    225,
+    195
+   ]
+  },
+  "chassis_top_max_Z_arc": {
+   "-1300": 217.8,
+   "-1000": 333.6,
+   "-500": 483.8,
+   "0": 584.0,
+   "-100": 567.8,
+   "500": 637.1,
+   "830": 647.0,
+   "955": 645.6
+  },
+  "cockpit_top_max_Z": {
+   "XC-875..-350": 645,
+   "XC-350..0": 770,
+   "XC0..320": 680
+  },
+  "planform_half_width_max": {
+   "X": [
+    -1300,
+    0,
+    815,
+    1430,
+    1905,
+    1905,
+    2150
+   ],
+   "Y": [
+    150,
+    200,
+    265,
+    400,
+    400,
+    170,
+    170
+   ]
+  },
+  "nose_planform_min_half_width": {
+   "X": [
+    -1200,
+    -1175,
+    -200,
+    500
+   ],
+   "Y": [
+    0,
+    100,
+    134,
+    190
+   ]
+  },
+  "survival_cell_front_min": {
+   "X": [
+    -200,
+    500,
+    955
+   ],
+   "width": [
+    268,
+    380,
+    490
+   ],
+   "height_at_Y0_linear": [
+    300,
+    415
+   ]
+  },
+  "cockpit_entry_min": {
+   "length": 850,
+   "width": 400,
+   "area_total_mm2": 350000,
+   "head_sides_max_apart": 550,
+   "_semantics": "RV-COCKPIT-ENTRY keep-out template (C12.2.2): length, width and area are MINIMUMS of the cockpit opening (estimates, CAD not public); head_sides_max_apart is a MAXIMUM (survival-cell sides at the head); the volume must be fully visible from above and invisible from the sides"
+  }
+ },
+ "halo": {
+  "front_fixing_axis_XZ": [
+   855,
+   660
+  ],
+  "rear_mount_faces_Z": 695,
+  "top_outer_Z_est": 853,
+  "top_X_est": 1155,
+  "rear_bracket_end_X_est": 1838,
+  "tube_od_est": [
+   45,
+   50
+  ],
+  "overall_width_est": [
+   650,
+   720
+  ]
+ },
+ "roll_hoop": {
+  "structure_point_XZ": [
+   1885,
+   968
+  ],
+  "RV": {
+   "X": [
+    1830,
+    2150
+   ],
+   "Y_half": 170,
+   "Z": [
+    680,
+    970
+   ]
+  },
+  "strap_opening": [
+   60,
+   30
+  ]
+ },
+ "helmet": {
+  "rear_X_range": [
+   1705,
+   1780
+  ],
+  "top_below_line_XZ": [
+   [
+    855,
+    660
+   ],
+   [
+    1885,
+    893
+   ]
+  ]
+ },
+ "headrest": {
+  "rear_pad_width": [
+   260,
+   380
+  ],
+  "rear_pad_thickness": [
+   75,
+   90
+  ],
+  "side_pad_min_thickness_above_Z545": 95,
+  "side_pads_min_gap_fwd_of_XC-150": 320
+ },
+ "mirror_body_RV": {
+  "Z": [
+   640,
+   720
+  ],
+  "plan_XY": [
+   [
+    1000,
+    470
+   ],
+   [
+    1100,
+    470
+   ],
+   [
+    1180,
+    680
+   ],
+   [
+    1080,
+    680
+   ]
+  ],
+  "glass_w_h": [
+   200,
+   50
+  ],
+  "glass_inboard_normal_deg_to_X": [
+   24,
+   28
+  ],
+  "glass_min_R": 400
+ },
+ "sidepod_inlet_RV": {
+  "X": [
+   900,
+   1300
+  ],
+  "Y": [
+   0,
+   715
+  ],
+  "Z": [
+   125,
+   600
+  ],
+  "inlet_min_Z": 275,
+  "inlet_area_max_per_side_mm2": 80000
+ },
+ "engine_cover_RV": {
+  "plan_half_width": {
+   "X": [
+    1300,
+    1900,
+    2900,
+    2900,
+    3350
+   ],
+   "Y": [
+    715,
+    715,
+    575,
+    350,
+    300
+   ]
+  },
+  "sidepod_top_plane_Z": {
+   "X": [
+    1830,
+    3350
+   ],
+   "Z": [
+    600,
+    350
+   ]
+  },
+  "spine_Y_half_max": 400,
+  "spine_top": {
+   "X": [
+    2150,
+    2330,
+    3350
+   ],
+   "Z": [
+    970,
+    970,
+    600
+   ]
+  },
+  "fin_Y_half_max": 25,
+  "fin_top_max": {
+   "X": [
+    2330,
+    2500,
+    3250
+   ],
+   "Z": [
+    970,
+    950,
+    825
+   ]
+  },
+  "fin_min_side_silhouette_RS_EC": {
+   "X": [
+    2150,
+    2400,
+    2925,
+    3250,
+    3325,
+    3347
+   ],
+   "Z": [
+    967,
+    955,
+    850,
+    815,
+    575,
+    570
+   ]
+  }
+ },
+ "floor": {
+  "outer_edge_half_width_at_Z50": {
+   "X": [
+    1100,
+    3065
+   ],
+   "Y": [
+    770,
+    700
+   ]
+  },
+  "floor_corner_Y_max": 750,
+  "floor_foot_RV": {
+   "X": [
+    650,
+    1350
+   ],
+   "Y_max": 890,
+   "Z": [
+    50,
+    100
+   ]
+  },
+  "floor_board_RV": {
+   "X": [
+    650,
+    1350
+   ],
+   "Y": [
+    710,
+    890
+   ],
+   "Z": [
+    70,
+    450
+   ]
+  },
+  "bib_RV": {
+   "X": [
+    425,
+    1200
+   ],
+   "Y_half": 300,
+   "Z": [
+    0,
+    50
+   ]
+  },
+  "leading_edge_device_RV": {
+   "X": [
+    1075,
+    1225
+   ],
+   "Y": [
+    310,
+    600
+   ],
+   "Z": [
+    50,
+    150
+   ]
+  },
+  "reference_floor_Z0_half_width": {
+   "X": [
+    450,
+    1080,
+    1400,
+    2300,
+    2600,
+    2855
+   ],
+   "Y": [
+    50,
+    200,
+    310,
+    310,
+    260,
+    200
+   ]
+  },
+  "step_height": 50,
+  "diffuser": {
+   "start_X": 2875,
+   "exit_X": 3700,
+   "Y_half": 345,
+   "roof_Z": [
+    50,
+    165
+   ]
+  },
+  "fences_RV": {
+   "X": [
+    3085,
+    3535
+   ],
+   "Y": [
+    170,
+    310
+   ],
+   "Z": [
+    25,
+    225
+   ]
+  },
+  "plank": {
+   "X": [
+    430,
+    3050
+   ],
+   "half_width_max": 125,
+   "thickness": 10,
+   "hole_d": 34
+  },
+  "floor_body_RV": {
+   "part1": {
+    "plan_XY": [
+     [
+      350,
+      0
+     ],
+     [
+      350,
+      25
+     ],
+     [
+      1250,
+      340
+     ],
+     [
+      1400,
+      390
+     ],
+     [
+      2350,
+      390
+     ],
+     [
+      2625,
+      350
+     ],
+     [
+      2775,
+      300
+     ],
+     [
+      2925,
+      240
+     ],
+     [
+      3700,
+      75
+     ],
+     [
+      3700,
+      0
+     ]
+    ],
+    "trim_plane": {
+     "Y0": 250,
+     "k": 0.08
+    },
+    "Z_max": 275,
+    "top_sheet_XZ": [
+     [
+      1450,
+      75
+     ],
+     [
+      2800,
+      75
+     ],
+     [
+      3050,
+      175
+     ],
+     [
+      3700,
+      250
+     ]
+    ],
+    "front_plane": {
+     "X0": 425,
+     "X_at_Ztop": 350,
+     "Ztop": 275
+    }
+   },
+   "part2": {
+    "plan_XY": [
+     [
+      1100,
+      0
+     ],
+     [
+      1100,
+      770
+     ],
+     [
+      3065,
+      700
+     ],
+     [
+      3065,
+      400
+     ],
+     [
+      3250,
+      365
+     ],
+     [
+      3700,
+      365
+     ],
+     [
+      3700,
+      0
+     ]
+    ],
+    "Z": [
+     50,
+     250
+    ],
+    "top_sheet_XZ": [
+     [
+      1100,
+      175
+     ],
+     [
+      1775,
+      75
+     ],
+     [
+      2800,
+      75
+     ],
+     [
+      3050,
+      175
+     ],
+     [
+      3700,
+      250
+     ],
+     [
+      3750,
+      250
+     ]
+    ],
+    "edge_sheet_YZ": {
+     "X": [
+      930,
+      1775
+     ],
+     "YZ": [
+      [
+       350,
+       175
+      ],
+      [
+       650,
+       125
+      ],
+      [
+       770,
+       75
+      ]
+     ]
+    },
+    "corner_block": {
+     "X": [
+      2800,
+      3065
+     ],
+     "Y_max": 760,
+     "Z": [
+      75,
+      250
+     ],
+     "trim_line_XY": [
+      [
+       2800,
+       550
+      ],
+      [
+       3065,
+       400
+      ]
+     ]
+    },
+    "tunnel": {
+     "X": [
+      2875,
+      3700
+     ],
+     "Y_half": 345,
+     "Z": [
+      50,
+      165
+     ]
+    },
+    "rear_block": {
+     "X": [
+      3075,
+      3700
+     ],
+     "Y": [
+      345,
+      400
+     ],
+     "Z": [
+      50,
+      100
+     ]
+    }
+   }
+  },
+  "floor_foot_RV_plan": {
+   "plan_XY": [
+    [
+     650,
+     650
+    ],
+    [
+     650,
+     890
+    ],
+    [
+     825,
+     890
+    ],
+    [
+     1350,
+     760
+    ],
+    [
+     1350,
+     625
+    ]
+   ],
+   "Z": [
+    50,
+    100
+   ]
+  },
+  "floor_sidewall_RV_plan": {
+   "plan_XY": [
+    [
+     3065,
+     400
+    ],
+    [
+     3250,
+     365
+    ],
+    [
+     3750,
+     365
+    ],
+    [
+     3750,
+     345
+    ],
+    [
+     3065,
+     345
+    ]
+   ],
+   "Z": [
+    35,
+    250
+   ],
+   "top_sheet_XZ": [
+    [
+     1100,
+     175
+    ],
+    [
+     1775,
+     75
+    ],
+    [
+     2800,
+     75
+    ],
+    [
+     3050,
+     175
+    ],
+    [
+     3700,
+     250
+    ],
+    [
+     3750,
+     250
+    ]
+   ]
+  },
+  "floor_corner_RV_plan": {
+   "plan_XY": [
+    [
+     2575,
+     750
+    ],
+    [
+     2575,
+     625
+    ],
+    [
+     2905,
+     580
+    ],
+    [
+     2905,
+     510
+    ],
+    [
+     3065,
+     420
+    ],
+    [
+     3065,
+     750
+    ]
+   ],
+   "Z": [
+    50,
+    85
+   ],
+   "edge_line_XY": [
+    [
+     1100,
+     770
+    ],
+    [
+     3065,
+     700
+    ]
+   ]
+  },
+  "floor_board_RV_plan": {
+   "plan_XY": [
+    [
+     650,
+     890
+    ],
+    [
+     825,
+     890
+    ],
+    [
+     1350,
+     750
+    ],
+    [
+     1350,
+     710
+    ],
+    [
+     750,
+     800
+    ],
+    [
+     650,
+     800
+    ]
+   ],
+   "Z": [
+    70,
+    450
+   ],
+   "top_plane": {
+    "X0": 1350,
+    "Z0": 200,
+    "dZ_dX": -0.5714285714285714
+   }
+  },
+  "bib_RV_plan": {
+   "plan_XY": [
+    [
+     425,
+     0
+    ],
+    [
+     425,
+     100
+    ],
+    [
+     1075,
+     300
+    ],
+    [
+     1200,
+     300
+    ],
+    [
+     1200,
+     0
+    ]
+   ],
+   "Z": [
+    0,
+    50
+   ]
+  },
+  "led_RV_plan": {
+   "plan_XY": [
+    [
+     1075,
+     310
+    ],
+    [
+     1075,
+     600
+    ],
+    [
+     1225,
+     600
+    ],
+    [
+     1225,
+     310
+    ]
+   ],
+   "Z": [
+    50,
+    150
+   ],
+   "edge_sheet_YZ": [
+    [
+     350,
+     175
+    ],
+    [
+     650,
+     125
+    ],
+    [
+     770,
+     75
+    ]
+   ]
+  },
+  "RS_floor_body_XY": [
+   [
+    450,
+    0
+   ],
+   [
+    450,
+    50
+   ],
+   [
+    1150,
+    250
+   ],
+   [
+    1150,
+    730
+   ],
+   [
+    3040,
+    680
+   ],
+   [
+    3040,
+    350
+   ],
+   [
+    3690,
+    350
+   ],
+   [
+    3690,
+    0
+   ]
+  ],
+  "RS_floor_foot_XY": [
+   [
+    675,
+    700
+   ],
+   [
+    675,
+    800
+   ],
+   [
+    750,
+    850
+   ],
+   [
+    1225,
+    725
+   ],
+   [
+    1225,
+    650
+   ]
+  ],
+  "RS_floor_board_XZ": {
+   "Y": 600,
+   "XZ": [
+    [
+     675,
+     325
+    ],
+    [
+     1050,
+     325
+    ],
+    [
+     1300,
+     160
+    ],
+    [
+     1300,
+     90
+    ],
+    [
+     675,
+     90
+    ]
+   ]
+  },
+  "RS_floor_sidewall_XZ": {
+   "Y": 325,
+   "XZ": [
+    [
+     3325,
+     40
+    ],
+    [
+     3325,
+     115
+    ],
+    [
+     3550,
+     145
+    ],
+    [
+     3700,
+     210
+    ],
+    [
+     3700,
+     95
+    ],
+    [
+     3450,
+     40
+    ]
+   ]
+  },
+  "board_rules": {
+   "side_visible_from_X": 825,
+   "min_deg": 15,
+   "max_sections": 3,
+   "exempt_points_max": 3,
+   "exempt_r": 35,
+   "exempt_forward_of_X": 1100,
+   "exempt_min_spacing": 50
+  },
+  "led_rules": {
+   "min_thickness": 4,
+   "thickness_above_Z": 60,
+   "hidden_from_rear_ahead_of_X": 1500
+  },
+  "fence_rules": {
+   "box": [
+    450,
+    40,
+    200
+   ],
+   "max_Y_sections": 2,
+   "trailing_len": 100,
+   "trailing_max_deg": 5
+  },
+  "plank_RV": {
+   "plan_XY": [
+    [
+     430,
+     0
+    ],
+    [
+     430,
+     75
+    ],
+    [
+     690,
+     125
+    ],
+    [
+     2100,
+     125
+    ],
+    [
+     3050,
+     50
+    ],
+    [
+     3050,
+     0
+    ]
+   ],
+   "fillets": {
+    "1": 25,
+    "2": 2000,
+    "3": 2000
+   },
+   "Z": [
+    -10,
+    0
+   ],
+   "chamfer_lower": [
+    6,
+    12
+   ],
+   "chamfer_rear": [
+    6,
+    100
+   ],
+   "tol": 0.5
+  },
+  "plank_holes": {
+   "d": 34,
+   "Y": 0,
+   "X_ranges": [
+    [
+     500,
+     500
+    ],
+    [
+     1030,
+     1230
+    ],
+    [
+     2680,
+     2840
+    ]
+   ],
+   "rearmost_X_max": 2900
+  },
+  "floor_Z_tolerance_from_below": {
+   "ahead_of_X": 3065,
+   "Z": 2
+  },
+  "floor_winglet": {
+   "rotation_axis_XZ": [
+    3695,
+    200
+   ],
+   "rotation_deg": 5,
+   "translation_Z": 10,
+   "reference": "RS / RV-FLOOR-WINGLET are FIA CAD (not public)"
+  }
+ },
+ "front_wing": {
+  "profiles_half_span": 675,
+  "LE_X": {
+   "Y<=100": -1250,
+   "Y700": -1025
+  },
+  "TE_X": {
+   "Y0": -750,
+   "Y>=440": -475
+  },
+  "section_at_XF-1250_YZ": [
+   [
+    0,
+    60
+   ],
+   [
+    100,
+    60
+   ],
+   [
+    675,
+    115
+   ],
+   [
+    675,
+    275
+   ],
+   [
+    400,
+    300
+   ],
+   [
+    0,
+    200
+   ]
+  ],
+  "min_planform_RS": [
+   [
+    -1225,
+    0
+   ],
+   [
+    -1000,
+    675
+   ],
+   [
+    -700,
+    675
+   ],
+   [
+    -850,
+    0
+   ]
+  ],
+  "elements_max": 3,
+  "slot_gap": [
+   5,
+   15
+  ],
+  "gurney_max": 10,
+  "endplate_body_RV": {
+   "X": [
+    -1250,
+    -300
+   ],
+   "Y": [
+    575,
+    680
+   ],
+   "Z": [
+    75,
+    375
+   ],
+   "tyre_clearance_cyl": {
+    "centre_XZ": [
+     0,
+     360
+    ],
+    "d": 925
+   }
+  },
+  "outer_footplate_RV": {
+   "X": [
+    -1250,
+    -300
+   ],
+   "Y": [
+    750,
+    900
+   ],
+   "Z": [
+    75,
+    170
+   ]
+  },
+  "inner_footplate_RV": {
+   "X": [
+    -1250,
+    -300
+   ],
+   "Y": [
+    560,
+    750
+   ],
+   "Z": [
+    75,
+    120
+   ]
+  },
+  "endplate_top_RS_must_cover_XY": [
+   [
+    -875,
+    895
+   ],
+   [
+    -425,
+    895
+   ],
+   [
+    -425,
+    670
+   ],
+   [
+    -1000,
+    670
+   ]
+  ],
+  "diveplane_RV": {
+   "X": [
+    -950,
+    -550
+   ],
+   "Y": [
+    575,
+    900
+   ],
+   "Z": [
+    175,
+    340
+   ]
+  },
+  "pylon_RV": {
+   "X": [
+    -1200,
+    -950
+   ],
+   "Y": [
+    50,
+    150
+   ],
+   "Z": [
+    60,
+    275
+   ]
+  },
+  "active": {
+   "hinge_within_mm_of_flap_LE": 25,
+   "pointA_C_Y_max": 150,
+   "pointB_D_Y": [
+    475,
+    675
+   ],
+   "transition_ms_max": 400
+  }
+ },
+ "rear_wing": {
+  "profiles_RV": {
+   "X": [
+    3565,
+    4030
+   ],
+   "Y_half": 575,
+   "Z": [
+    725,
+    880
+   ],
+   "Z_min_at_Y575": 785,
+   "Z_min_at_Y150": 725
+  },
+  "notch_RV": {
+   "X": [
+    3980,
+    4030
+   ],
+   "Y_half": 50,
+   "Z": [
+    830,
+    880
+   ]
+  },
+  "elements_max": 3,
+  "slot_gap": [
+   8,
+   12
+  ],
+  "gurney_max": 10,
+  "flap_moves_inboard_of_Y": 530,
+  "fixed_tip_outboard_of_Y": 535,
+  "flap_axis": "Y-aligned; at Y=50 between flap mid-chord and TE",
+  "endplate_section_YZ_at_XR150": [
+   [
+    345,
+    250
+   ],
+   [
+    345,
+    425
+   ],
+   [
+    535,
+    700
+   ],
+   [
+    535,
+    880
+   ],
+   [
+    575,
+    880
+   ],
+   [
+    575,
+    675
+   ],
+   [
+    375,
+    375
+   ],
+   [
+    375,
+    250
+   ]
+  ],
+  "endplate_min_side_RS_XZ": [
+   [
+    3650,
+    870
+   ],
+   [
+    4140,
+    870
+   ],
+   [
+    4025,
+    310
+   ],
+   [
+    3775,
+    310
+   ],
+   [
+    3565,
+    700
+   ],
+   [
+    3565,
+    800
+   ]
+  ],
+  "pylon_RV": {
+   "Y": [
+    50,
+    110
+   ],
+   "XZ": [
+    [
+     3400,
+     300
+    ],
+    [
+     3400,
+     450
+    ],
+    [
+     3600,
+     825
+    ],
+    [
+     3850,
+     825
+    ],
+    [
+     3800,
+     300
+    ]
+   ],
+   "max_thickness_Y": 25
+  },
+  "brace_RV": {
+   "X": [
+    3775,
+    4025
+   ],
+   "Y_half": 375,
+   "Z": [
+    310,
+    350
+   ],
+   "box": [
+    100,
+    375,
+    40
+   ]
+  },
+  "endplate_lights_Z": [
+   700,
+   870
+  ]
+ },
+ "tail_and_exhaust": {
+  "tail_RV_XZ": [
+   [
+    3290,
+    0
+   ],
+   [
+    3290,
+    500
+   ],
+   [
+    3660,
+    500
+   ],
+   [
+    3850,
+    380
+   ],
+   [
+    4160,
+    380
+   ],
+   [
+    4160,
+    175
+   ],
+   [
+    3850,
+    175
+   ],
+   [
+    3410,
+    0
+   ]
+  ],
+  "tail_Y_half": {
+   "X": [
+    3290,
+    3410,
+    4160
+   ],
+   "Y": [
+    145,
+    145,
+    60
+   ]
+  },
+  "rain_light_centre": {
+   "X_min": 4150,
+   "Y": 0,
+   "Z": [
+    295,
+    305
+   ]
+  },
+  "tailpipe": {
+   "exit_X": [
+    3790,
+    3800
+   ],
+   "exit_min_Z": 350,
+   "RV": {
+    "X": [
+     3345,
+     3800
+    ],
+    "Y_half": 75,
+    "Z": [
+     350,
+     550
+    ]
+   },
+   "inner_d": [
+    90,
+    130
+   ],
+   "tilt_deg_tail_up": [
+    0,
+    2.5
+   ]
+  }
+ },
+ "cameras": {
+  "pos1": "above survival cell, ahead of cockpit, behind halo front mount, on Y=0, facing driver",
+  "pos2_RV": {
+   "X": [
+    -450,
+    -150
+   ],
+   "Y": [
+    85,
+    330
+   ],
+   "Z": [
+    325,
+    550
+   ]
+  },
+  "pos3_front_X": [
+   1830,
+   2130
+  ],
+  "pos3_Z": [
+   840,
+   900
+  ],
+  "pos3_inner_face_Y": [
+   120,
+   170
+  ],
+  "pos4_front_X_max": 1910,
+  "pos5_lens_X_max": 580,
+  "pos6": "in RIS facing rearwards"
+ },
+ "safety_decal_cluster": {
+  "side": "left",
+  "circle_d": 80,
+  "X_max_ahead_of_XC": 1200,
+  "Y_from_centre": [
+   40,
+   150
+  ]
+ },
+ "suspension_fairing": {
+  "max_chord": 100,
+  "max_aspect": 3.5,
+  "front_incidence_deg": [
+   -10,
+   0
+  ],
+  "rear_incidence_deg": [
+   -10,
+   10
+  ],
+  "driveshaft_max_chord": 150
+ },
+ "markings": {
+  "race_number_min_h": 160,
+  "race_number_min_stroke": 25,
+  "make_name_on_nose_front_min": 25
+ },
+ "clauses": {
+  "C2.3.width": {
+   "line": 545,
+   "text": "Bodywork half-width <= 950 (wheels and tyres excluded)",
+   "status": "rule",
+   "note": "",
+   "limit": 950
+  },
+  "C2.3.wheelbase": {
+   "line": 566,
+   "text": "Wheelbase <= 3400 at Legality Setup",
+   "status": "rule",
+   "note": "",
+   "limit": 3400
+  },
+  "C3.2.3.symmetry": {
+   "line": 660,
+   "text": "Bodywork nominally symmetric about Y 0; surfaces crossing Y 0 tangent continuous",
+   "status": "gap",
+   "note": "mirror symmetry is checked (mesh symmetry); tangent continuity across Y 0 is not"
+  },
+  "C3.2.4.a": {
+   "line": 674,
+   "text": "Each bodywork component a single, simply connected volume",
+   "status": "gap",
+   "note": "components are closed shells that interpenetrate (spec 5.2 E3); genus per regulation component is not tested"
+  },
+  "C3.2.4.b": {
+   "line": 674,
+   "text": "Each component: a single section in any X, Y and Z plane (unless its article allows more)",
+   "status": "rule",
+   "note": "REG.COMPONENT.SECTIONS covers the mirror body and the nose; other components where their article sets a count",
+   "limit": 1
+  },
+  "C3.2.5.trim": {
+   "line": 690,
+   "text": "Trim and Combination: single volumes, continuity and tangency at the joins, fillet limits",
+   "status": "not_modelled",
+   "note": "interpenetrating closed shells instead of trimmed unions (spec 5.2 E3); fillet radii are not modelled"
+  },
+  "C3.3.legality_setup": {
+   "line": 740,
+   "text": "Legality Setup: wheel centres Z 305 / 255, ground planes, plank",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.3.legality_setup_camber": {
+   "line": 740,
+   "text": "Legality Setup camber -3 / -1 deg",
+   "status": "not_modelled",
+   "note": "the model carries 0 deg camber (REG.WHEELS.CAMBER reports it)"
+  },
+  "C3.3.3.datums": {
+   "line": 800,
+   "text": "Datum points and scrutineering pads",
+   "status": "not_modelled",
+   "note": "survival-cell hardware, not modelled"
+  },
+  "C3.5.floor": {
+   "line": 870,
+   "text": "Floor Body inside RV-FLOOR-BODY, step, reference surface",
+   "status": "rule",
+   "note": "coarse: edge line, below-step, reference strip"
+  },
+  "C3.5.corner": {
+   "line": 1025,
+   "text": "Floor corner inside RV-FLOOR-CORNER",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.led": {
+   "line": 900,
+   "text": "Floor leading-edge device RV",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.boards": {
+   "line": 900,
+   "text": "Floor boards RV",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.foot": {
+   "line": 900,
+   "text": "Floor foot RV",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.bib": {
+   "line": 900,
+   "text": "Floor bib RV",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.diffuser": {
+   "line": 1000,
+   "text": "Diffuser in its volume",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.fences": {
+   "line": 1000,
+   "text": "Floor fences RV",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.body_rv": {
+   "line": 908,
+   "text": "Floor Body inside RV-FLOOR-BODY as the appendix builds it; the other Main Floor pieces inside theirs (foot, corner, sidewall)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.body_rs": {
+   "line": 1064,
+   "text": "Floor Bodywork Assembly hides RS-FLOOR-BODY from below",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.foot_rs": {
+   "line": 917,
+   "text": "Floor Foot hides RS-FLOOR-FOOT from above",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.sidewall": {
+   "line": 921,
+   "text": "Floor Sidewall inside RV-FLOOR-SIDEWALL; Main Floor hides RS-FLOOR-SIDEWALL in side view",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.board_rs": {
+   "line": 1071,
+   "text": "Floor Bodywork hides RS-FLOOR-BOARD in side view",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.board_inwash": {
+   "line": 958,
+   "text": "Floor Board faces seen from the side aft of XF 825: normal with +X and at least 15 deg to X (35 mm exemptions round up to three points ahead of XF 1100)",
+   "status": "rule",
+   "note": "",
+   "limit": 15
+  },
+  "C3.5.board_sections": {
+   "line": 954,
+   "text": "Floor Board: up to three sections in any X-, Y- and Z-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 3
+  },
+  "C3.5.led_thickness": {
+   "line": 977,
+   "text": "Floor LED at least 4 mm thick above Z 60",
+   "status": "rule",
+   "note": "",
+   "limit": 4
+  },
+  "C3.5.led_rear": {
+   "line": 1070,
+   "text": "Floor LED hidden from the rear by Floor Bodywork ahead of XF 1500",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.fence_shape": {
+   "line": 1009,
+   "text": "Floor Fence: fits a [450, 40, 200] box, up to two sections in any Y-plane, side-seen tangents within 5 deg of X over the last 100 mm",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.5.winglet": {
+   "line": 987,
+   "text": "Floor Winglet fitted",
+   "status": "cad_not_public",
+   "note": "fitted (REG.FLOOR.WINGLET places it outboard of the sidewall near the [XR 295, Z 200] axis); RS / RV-FLOOR-WINGLET and its envelope are FIA CAD files"
+  },
+  "C3.5.detail": {
+   "line": 870,
+   "text": "C3.5 rest: section counts (body, foot, sidewall, corner), Main Floor R >= 25, bib / board / LED radii, RV-DIFF from below, stays",
+   "status": "gap",
+   "note": "W1: no rules; the surfaces are smooth by construction (curl R >= 125, ridge / pad R >= 27, blend R400); RV-DIFF is CAD"
+  },
+  "C3.6.plank": {
+   "line": 1100,
+   "text": "Plank dimensions and holes",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.6.plank_rv": {
+   "line": 1148,
+   "text": "Plank inside RV-PLANK (R25 / R2000 plan fillets, 6 x 12 lower chamfers, 6 x 100 at the rear)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.6.holes": {
+   "line": 1151,
+   "text": "Plank holes: three D34 on Y 0 at XF 500, XC -800..-600 and XPU 470..630, the rearmost ahead of XR -500",
+   "status": "rule",
+   "note": "",
+   "limit": 34
+  },
+  "C3.6.skids": {
+   "line": 1164,
+   "text": "Skids",
+   "status": "not_modelled",
+   "note": "not modelled (visual model)"
+  },
+  "C3.7.1.a": {
+   "line": 1285,
+   "text": "Nose inside RV-NOSE (RV-BODY-FRONT ahead of XA)",
+   "status": "rule",
+   "note": "RV-BODY-FRONT (App. C2 12): arc, planform, underside"
+  },
+  "C3.7.1.b": {
+   "line": 1286,
+   "text": "Nose from above fully obscures RS-NOSE ahead of XA",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.1.c": {
+   "line": 1287,
+   "text": "Nose surfaces tangent continuous, no concave radius in any X-plane",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.1.d": {
+   "line": 1289,
+   "text": "Nose plan section XF-950..XA: tangent to Z at the extremity, R >= 45 at XA, R >= 20 ahead",
+   "status": "rule",
+   "note": "d i holds by construction (rounded-polygon chine); ii / iii measured"
+  },
+  "C3.7.2.a": {
+   "line": 1298,
+   "text": "Forward Chassis inside RV-CH-FRONT",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.2.b": {
+   "line": 1299,
+   "text": "Forward Chassis encloses RV-CH-FRONT-MIN",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.2.c": {
+   "line": 1300,
+   "text": "Forward Chassis: up to two sections in any Z-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.7.2.d": {
+   "line": 1302,
+   "text": "Forward Chassis X-planes: convex R >= 45",
+   "status": "rule",
+   "note": "",
+   "limit": 45
+  },
+  "C3.7.2.e": {
+   "line": 1303,
+   "text": "Forward Chassis X-planes: concave R >= 500",
+   "status": "rule",
+   "note": "",
+   "limit": 500
+  },
+  "C3.7.3.a": {
+   "line": 1306,
+   "text": "Mid Chassis inside RV-CH-MID (rim <= 645 / 770 / 680)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.3.b": {
+   "line": 1308,
+   "text": "Mid Chassis: up to two sections in any Z-plane",
+   "status": "rule",
+   "note": "W0-D: nose_chassis aft of XC-875 + the cockpit tub, 5 mm Z pitch (REG.COMPONENT.SECTIONS)",
+   "limit": 2
+  },
+  "C3.7.3.cd": {
+   "line": 1310,
+   "text": "Mid Chassis: concave R >= 50 (except near the halo / cockpit aperture), convex R >= 25 below Z 200",
+   "status": "rule",
+   "note": "wave 1: REG.CHASSIS.MID_RADII (X / rim-top Y / wall Z sections; the cockpit interior is in the aperture zone)"
+  },
+  "C3.7.5.a": {
+   "line": 1320,
+   "text": "Roll Hoop bodywork inside RV-ROLL-HOOP (App. C2 33.5)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.6.a": {
+   "line": 1324,
+   "text": "Mirror Body inside RV-MIRROR-BODY",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.6.bc": {
+   "line": 1325,
+   "text": "Mirror Body encloses RV-LATERAL-SAFETY-LIGHT with a coincident face",
+   "status": "cad_not_public",
+   "note": "FIA-LEG-0238 is CAD-only; the 60 x 10 light sits on the outboard end face (design)"
+  },
+  "C3.7.6.d": {
+   "line": 1332,
+   "text": "Mirror Inner Stay inside RV-MIRROR-ISTAY (App. C2 33.6)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.6.e": {
+   "line": 1333,
+   "text": "Inner stay intersects Mirror Body and Mid Chassis",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.6.f": {
+   "line": 1335,
+   "text": "Mirror Rear Stay inside RV-MIRROR-RSTAY (App. C2 33.7)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.6.g": {
+   "line": 1336,
+   "text": "Rear stay intersects Mirror Body and Sidepod",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.6.h": {
+   "line": 1337,
+   "text": "Rear stay, any X-plane: < 50 in Z, < 10 in Y",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.7.6.l": {
+   "line": 1345,
+   "text": "Mirror a single volume after combination",
+   "status": "rule",
+   "note": "through the stay intersections"
+  },
+  "C3.7.7": {
+   "line": 1350,
+   "text": "Driver Cooling bodywork",
+   "status": "not_applicable",
+   "note": "none in the design"
+  },
+  "C3.7.8.g": {
+   "line": 1370,
+   "text": "Front Bodywork Assembly a single volume",
+   "status": "gap",
+   "note": "interpenetrating shells; union connectivity not tested"
+  },
+  "C3.8.1.a.i": {
+   "line": 1382,
+   "text": "Sidepod inside RV-SIDEPOD",
+   "status": "rule",
+   "note": "the inlet cowl box; the rear-body plan ahead of X 1300"
+  },
+  "C3.8.1.a.ii": {
+   "line": 1383,
+   "text": "Sidepod more than 50 mm from the Floor Board",
+   "status": "rule",
+   "note": "",
+   "limit": 50
+  },
+  "C3.8.1.b": {
+   "line": 1384,
+   "text": "Sidepod convex R >= 50",
+   "status": "rule",
+   "note": "",
+   "limit": 50
+  },
+  "C3.8.1.c": {
+   "line": 1385,
+   "text": "Sidepod concave R >= 100",
+   "status": "rule",
+   "note": "",
+   "limit": 100
+  },
+  "C3.8.2.a": {
+   "line": 1400,
+   "text": "Engine Cover inside RV-EC",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.8.2.b": {
+   "line": 1401,
+   "text": "Engine Cover: up to two sections in any Z-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.8.2.c": {
+   "line": 1402,
+   "text": "Engine Cover from the side obscures RS-EC",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.8.2.d": {
+   "line": 1404,
+   "text": "Engine Cover X-planes outboard of Y 5: convex R >= 75",
+   "status": "rule",
+   "note": "",
+   "limit": 75
+  },
+  "C3.8.2.e": {
+   "line": 1405,
+   "text": "Engine Cover X-planes outboard of Y 5: concave R >= 50",
+   "status": "rule",
+   "note": "",
+   "limit": 50
+  },
+  "C3.8.2.f": {
+   "line": 1407,
+   "text": "Engine Cover exemptions (side impact structures, CCU antenna; inboard of Y 25: R >= 25)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.8.2.g": {
+   "line": 1414,
+   "text": "Aft of XR-300 below Z 350: side-visible normals X >= 0",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.8.2.h": {
+   "line": 1416,
+   "text": "No surface parallel to an X-plane ahead of XR-55",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.8.3.c": {
+   "line": 1421,
+   "text": "Rear Bodywork Assembly a single, simply connected volume",
+   "status": "gap",
+   "note": "one loft + separate fin / hoop shells; not tested"
+  },
+  "C3.9.1.a": {
+   "line": 1436,
+   "text": "Tail inside RV-TAIL",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.9.1.b": {
+   "line": 1437,
+   "text": "Tail hidden from below by the Floor Body forward of XR + 295",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.9.1.c": {
+   "line": 1438,
+   "text": "Tail below Z 450: up to three sections in any Z-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 3
+  },
+  "C3.9.2.a": {
+   "line": 1446,
+   "text": "Tailpipe inside RV-TAILPIPE",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.9.2.b": {
+   "line": 1447,
+   "text": "Tailpipe: up to two sections in any Y- and Z-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.9.2.c": {
+   "line": 1448,
+   "text": "Tailpipe wall thickness 0.5-3 mm",
+   "status": "rule",
+   "note": "",
+   "limit": [
+    0.5,
+    3.0
+   ]
+  },
+  "C3.9.2.d": {
+   "line": 1449,
+   "text": "Single exit, whole circumference in XR+390..400 and above Z 350",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.9.2.e": {
+   "line": 1452,
+   "text": "Over its last 370 mm: circular internal section of constant diameter 90-130",
+   "status": "rule",
+   "note": "",
+   "limit": {
+    "length": 370,
+    "d": [
+     90,
+     130
+    ]
+   }
+  },
+  "C3.9.2.f": {
+   "line": 1454,
+   "text": "Unobstructed internally after Final Assembly",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.9.2.g": {
+   "line": 1456,
+   "text": "Last 150 mm: a single tailpipe and one support inside RV-TAILPIPE-BRACKET ([30, 25, 80], App. C2 33.8) intersecting the tailpipe and the Tail",
+   "status": "rule",
+   "note": "",
+   "limit": {
+    "box": [
+     30,
+     25,
+     80
+    ],
+    "last": 150
+   }
+  },
+  "C3.9.2.h": {
+   "line": 1462,
+   "text": "Internal surface a right circular cylinder on Y 0, axis 0-2.5 deg tail up",
+   "status": "rule",
+   "note": "",
+   "limit": [
+    0.0,
+    2.5
+   ]
+  },
+  "C3.10.1.a": {
+   "line": 1473,
+   "text": "FW Profiles inside RV-FW-PROFILES",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.1.b": {
+   "line": 1474,
+   "text": "Up to three non-intersecting, simply connected volumes",
+   "status": "rule",
+   "note": "flap pieces touch at the rotation planes (one volume per element); intersections checked by REG.FW.FLAP_CLEARANCE",
+   "limit": 3
+  },
+  "C3.10.1.c": {
+   "line": 1475,
+   "text": "Up to three sections in any Y-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 3
+  },
+  "C3.10.1.d": {
+   "line": 1476,
+   "text": "From above, fully obscure RS-FW-PROFILES",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.1.e": {
+   "line": 1478,
+   "text": "Rearmost point of every section visible from below",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.1.f": {
+   "line": 1479,
+   "text": "Rearmost point of every section but the rearmost not visible from above",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.1.g": {
+   "line": 1481,
+   "text": "Within 40 mm of each rearmost point: lower tangent slope > 0; upper within 10 / 15 mm of the lower",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.1.h": {
+   "line": 1486,
+   "text": "No concave radius visible from below; none under 50 visible from above",
+   "status": "rule",
+   "note": "",
+   "limit": 50
+  },
+  "C3.10.1.i": {
+   "line": 1499,
+   "text": "Normals within 30 deg of a vertical plane normal to RS-FW-SECTION (Y 0 / 675 faces exempt)",
+   "status": "rule",
+   "note": "",
+   "limit": 30
+  },
+  "C3.10.1.k": {
+   "line": 1507,
+   "text": "Adjacent profile volumes 5-15 mm apart at all points along the span (spherical gauge)",
+   "status": "rule",
+   "note": "",
+   "limit": [
+    5,
+    15
+   ]
+  },
+  "C3.10.1.l": {
+   "line": 1509,
+   "text": "Rearmost points projected on Z = 0: one tangent-continuous curve, R >= 200",
+   "status": "rule",
+   "note": "",
+   "limit": 200
+  },
+  "C3.10.1.gurney": {
+   "line": 1512,
+   "text": "Gurneys up to 10 mm",
+   "status": "not_applicable",
+   "note": "no gurneys in the design",
+   "limit": 10
+  },
+  "C3.10.2.a": {
+   "line": 1519,
+   "text": "Endplate Body inside RV-FWEP-BODY (App. C2 23: box, RS-FW-SECTION, cylinder, 23.5 plane)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.2.b": {
+   "line": 1520,
+   "text": "Endplate Body: up to two sections in any Y-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.10.2.c": {
+   "line": 1522,
+   "text": "Endplate Body convex R >= 5",
+   "status": "rule",
+   "note": "",
+   "limit": 5
+  },
+  "C3.10.2.d": {
+   "line": 1523,
+   "text": "Endplate Body concave R >= 100",
+   "status": "rule",
+   "note": "",
+   "limit": 100
+  },
+  "C3.10.3.a": {
+   "line": 1529,
+   "text": "Outboard Footplate inside RV-FWEP-OFP (App. C2 24)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.3.b": {
+   "line": 1530,
+   "text": "Outboard Footplate below Z 160: up to two sections in any Z-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.10.3.c": {
+   "line": 1531,
+   "text": "Outboard Footplate aft of XF-425: up to two sections in any X-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.10.3.d": {
+   "line": 1538,
+   "text": "Outboard Footplate: no radius under 5",
+   "status": "rule",
+   "note": "",
+   "limit": 5
+  },
+  "C3.10.3.e": {
+   "line": 1539,
+   "text": "Outboard Footplate: no concave R under 50 visible from below",
+   "status": "rule",
+   "note": "",
+   "limit": 50
+  },
+  "C3.10.3.f": {
+   "line": 1540,
+   "text": "Outboard Footplate: no concave R under 50 outboard of Y 825",
+   "status": "rule",
+   "note": "",
+   "limit": 50
+  },
+  "C3.10.4.a": {
+   "line": 1543,
+   "text": "Inboard Footplate inside RV-FWEP-IFP (App. C2 25)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.5": {
+   "line": 1545,
+   "text": "Endplate Diveplane",
+   "status": "not_applicable",
+   "note": "none in the design (spec 1.3: not used)"
+  },
+  "C3.10.6.e": {
+   "line": 1560,
+   "text": "Front Wing Endplate a single, simply connected volume",
+   "status": "gap",
+   "note": "three overlapping shells; union not tested"
+  },
+  "C3.10.6.f": {
+   "line": 1561,
+   "text": "Endplate >= 10 mm thick where visible from the side",
+   "status": "rule",
+   "note": "",
+   "limit": 10
+  },
+  "C3.10.6.g": {
+   "line": 1563,
+   "text": "From above, fully obscure RS-FWEP-TOP",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.6.h": {
+   "line": 1564,
+   "text": "From inboard, fully obscure RS-FWEP-SIDE (and the diveplane)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.7.a": {
+   "line": 1578,
+   "text": "FW Pylon inside RV-FW-PYLON",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.7.b.i": {
+   "line": 1580,
+   "text": "FW Pylon, any Z-plane: area <= 6000 mm2",
+   "status": "rule",
+   "note": "",
+   "limit": 6000
+  },
+  "C3.10.7.b.ii": {
+   "line": 1581,
+   "text": "FW Pylon, any Z-plane: Y thickness <= 35",
+   "status": "rule",
+   "note": "",
+   "limit": 35
+  },
+  "C3.10.8": {
+   "line": 1583,
+   "text": "Front Wing Strake",
+   "status": "not_applicable",
+   "note": "none in the design"
+  },
+  "C3.10.9.trim": {
+   "line": 1596,
+   "text": "Front Wing Profiles outboard of the Front Wing Endplate are discarded (none may remain)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.9.e": {
+   "line": 1600,
+   "text": "Front Wing Assembly a single volume",
+   "status": "gap",
+   "note": "overlapping shells; union not tested"
+  },
+  "C3.10.9.f": {
+   "line": 1601,
+   "text": "From below, fully obscure the FW Pylon",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.10.a": {
+   "line": 1607,
+   "text": "FW Primary Flap: a continuous portion of the profiles (not the forwardmost volume) on the Primary Axis",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.10.d": {
+   "line": 1617,
+   "text": "Points A, B inside the Primary Flap, <= 25 mm from its forwardmost point",
+   "status": "rule",
+   "note": "",
+   "limit": 25
+  },
+  "C3.10.10.f": {
+   "line": 1623,
+   "text": "Point A inboard of Y 150",
+   "status": "rule",
+   "note": "",
+   "limit": 150
+  },
+  "C3.10.10.g": {
+   "line": 1624,
+   "text": "Point B between Y 475 and 675",
+   "status": "rule",
+   "note": "",
+   "limit": [
+    475,
+    675
+   ]
+  },
+  "C3.10.10.h": {
+   "line": 1627,
+   "text": "Primary Rotation Surfaces through A and B over the flap's complete chord",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.10.j": {
+   "line": 1633,
+   "text": "Rotation-surface normals <= 30 deg to Y",
+   "status": "rule",
+   "note": "",
+   "limit": 30
+  },
+  "C3.10.10.mn": {
+   "line": 1644,
+   "text": "ECU adjustment about the Primary Axis only; two fixed positions, Straight Mode decreases incidence",
+   "status": "rule",
+   "note": "design data: one axis, Straight -0.21 rad trailing edges down (REG.FW.HINGE, extras sign rule)"
+  },
+  "C3.10.10.o": {
+   "line": 1651,
+   "text": "Transition <= 400 ms",
+   "status": "rule",
+   "note": "",
+   "limit": 400
+  },
+  "C3.10.10.s.i": {
+   "line": 1667,
+   "text": "Flaps inside RV-FW-PROFILES in every position",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.10.10.mech": {
+   "line": 1655,
+   "text": "Actuators, position sensors, stops, failure to Corner Mode, deployment zones (p, q, t, u, v, w)",
+   "status": "not_modelled",
+   "note": "mechanical / control items; the engine animates the flap (wave 5)"
+  },
+  "C3.10.11": {
+   "line": 1724,
+   "text": "Front Wing Auxiliary Components (fishplates, hangers, brackets, fairings, linkage, sensors)",
+   "status": "not_applicable",
+   "note": "optional; none fitted"
+  },
+  "C3.11.1.a": {
+   "line": 1796,
+   "text": "RW Profiles inside RV-RW-PROFILES",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.11.1.b": {
+   "line": 1797,
+   "text": "Up to three non-intersecting, simply connected volumes",
+   "status": "gap",
+   "note": "flap and fixed tips touch at Y 532.5 in Corner Mode (W0-D); union connectivity not tested",
+   "limit": 3
+  },
+  "C3.11.1.c": {
+   "line": 1803,
+   "text": "Per volume: <= 2 sections in any Z-plane, one in any X- and Y-plane",
+   "status": "rule",
+   "note": "sections per Y-plane counted"
+  },
+  "C3.11.1.d": {
+   "line": 1805,
+   "text": "el1: within 40 mm of the TE, lower tangent <= 10 deg to X",
+   "status": "rule",
+   "note": "",
+   "limit": 10
+  },
+  "C3.11.1.e": {
+   "line": 1808,
+   "text": "No concave radius visible from below; none under 100 visible from above",
+   "status": "rule",
+   "note": "",
+   "limit": 100
+  },
+  "C3.11.1.f": {
+   "line": 1811,
+   "text": "Normals within 20 deg of a Y-plane (45 in RV-RW-NOTCH; Y 0 / 575 faces exempt)",
+   "status": "rule",
+   "note": "",
+   "limit": 20
+  },
+  "C3.11.1.g": {
+   "line": 1817,
+   "text": "Adjacent profile volumes 8-12 mm apart at all points along the span (spherical gauge)",
+   "status": "rule",
+   "note": "",
+   "limit": [
+    8,
+    12
+   ]
+  },
+  "C3.11.2.a": {
+   "line": 1829,
+   "text": "Endplate Body inside RV-RWEP-BODY (App. C2 31: section polygon + three trim planes)",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.11.2.b": {
+   "line": 1830,
+   "text": "Endplate Body: up to two sections in any Y-plane",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.11.2.c": {
+   "line": 1831,
+   "text": "From the side, obscure RS-RWEP",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.11.2.d": {
+   "line": 1833,
+   "text": "Endplate Body concave R >= 100",
+   "status": "rule",
+   "note": "",
+   "limit": 100
+  },
+  "C3.11.3.a": {
+   "line": 1836,
+   "text": "Brace inside [100, 375, 40] and RV-RW-BRACE",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.11.3.b": {
+   "line": 1839,
+   "text": "Brace Y-sections: an axis of symmetry, no dimension > major axis + 5",
+   "status": "rule",
+   "note": "D36 circular strut (design); single section per Y-plane measured"
+  },
+  "C3.11.3.c": {
+   "line": 1847,
+   "text": "Brace concave R >= 100",
+   "status": "rule",
+   "note": "circular section: no concave radius (design)",
+   "limit": 100
+  },
+  "C3.11.6.a": {
+   "line": 1850,
+   "text": "RW Pylon inside RV-RW-PYLON",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.11.6.b.i": {
+   "line": 1852,
+   "text": "RW Pylon, any Z-plane: area <= 5000 mm2 except within 30 mm of the tailpipe",
+   "status": "rule",
+   "note": "",
+   "limit": {
+    "area": 5000,
+    "exempt_mm": 30
+   }
+  },
+  "C3.11.6.b.ii": {
+   "line": 1854,
+   "text": "RW Pylon, any Z-plane: Y thickness < 25 except inside RV-TAILPIPE",
+   "status": "rule",
+   "note": "",
+   "limit": 25
+  },
+  "C3.11.6.c": {
+   "line": 1857,
+   "text": "No part of the RW Profiles obscured by the pylon from above",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.11.5.e": {
+   "line": 1866,
+   "text": "Rear Wing Assembly a single volume",
+   "status": "gap",
+   "note": "overlapping shells; union not tested"
+  },
+  "C3.11.7.a": {
+   "line": 1876,
+   "text": "RW Flap: all volumes inboard of Y 530, none outboard of Y 535, not the forwardmost volume",
+   "status": "rule",
+   "note": "",
+   "limit": [
+    530,
+    535
+   ]
+  },
+  "C3.11.7.b": {
+   "line": 1882,
+   "text": "Axis along Y; Corner Mode: in RV-RW-PROFILES, between flap mid and rear at Y 50, hidden from below Y 50-530",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.11.7.cd": {
+   "line": 1896,
+   "text": "Two fixed positions, Straight Mode decreases incidence by a fixed amount; transition <= 400 ms",
+   "status": "rule",
+   "note": "design data: -0.31 rad trailing edge down, 0.35 s"
+  },
+  "C3.11.7.g.i": {
+   "line": 1911,
+   "text": "Adjustment keeps the flap's geometric relationship (rigid flap)",
+   "status": "rule",
+   "note": "flap rotated rigidly; clearance to el1"
+  },
+  "C3.11.7.g.ii": {
+   "line": 1912,
+   "text": "Straight Mode exempt from C3.11.1 but compliant with every other rule",
+   "status": "rule",
+   "note": "reported (soft) against the RV"
+  },
+  "C3.11.7.mech": {
+   "line": 1903,
+   "text": "Single actuator, position sensor, stops, failure to Corner Mode, deployment zones",
+   "status": "not_modelled",
+   "note": "mechanical / control"
+  },
+  "C3.11.8.b": {
+   "line": 1947,
+   "text": "Three to five pairs of Rear Wing Separators MUST be fitted (RV-RW-SEPARATOR)",
+   "status": "not_modelled",
+   "note": "mandatory on a real car; not modelled (sub-pixel detail); hangers / brackets optional and absent"
+  },
+  "C3.12.fw_nose": {
+   "line": 2033,
+   "text": "FW Bodywork (pylons excepted) must not intersect the Nose",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.12.ec_below": {
+   "line": 2020,
+   "text": "No part of the Engine Cover visible from below with the Floor Body in place",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.12.upper_floor_b": {
+   "line": 2017,
+   "text": "Upper Bodywork / Floor intersection: no more than one curve",
+   "status": "gap",
+   "note": "not tested"
+  },
+  "C3.13.halo_fairing.a": {
+   "line": 2061,
+   "text": "Halo fairing inside RV-HALO",
+   "status": "cad_not_public",
+   "note": "FIA-LEG-0237 is CAD-only; REG.HALO compares with FIA 8869 estimates (soft)"
+  },
+  "C3.13.halo_fairing.b": {
+   "line": 2067,
+   "text": "Halo fairing: no convex radius under 2 mm",
+   "status": "rule",
+   "note": "",
+   "limit": 2
+  },
+  "C3.13.halo_fairing.c": {
+   "line": 2069,
+   "text": "Fairing joined to the Front Bodywork with a fillet <= 10",
+   "status": "not_modelled",
+   "note": "no fillets modelled",
+   "limit": 10
+  },
+  "C3.14.rims": {
+   "line": 2080,
+   "text": "Rim geometry: inboard planes, widths, bead / lip diameters",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.14.tyres": {
+   "line": 2080,
+   "text": "Tyre sizes",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.14.nut": {
+   "line": 2080,
+   "text": "Wheel nut OD and length",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.14.wheel_bodywork": {
+   "line": 2100,
+   "text": "Drums, scoops, deflectors, covers, seals (RS-FWH-DRUM, RV-FWH-SCO ... CAD-only)",
+   "status": "cad_not_public",
+   "note": "the drum / scoop / deflector reference volumes are FIA CAD files; the uprights part is not checked against them"
+  },
+  "C3.15": {
+   "line": 2270,
+   "text": "Wheel Bodywork Assembly",
+   "status": "cad_not_public",
+   "note": "depends on the CAD-only wheel volumes"
+  },
+  "C3.16.9": {
+   "line": 2432,
+   "text": "Sidepod Inlet aperture: [20, 475, 250] box, <= 80,000 mm2, above Z 275",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.16.10": {
+   "line": 2436,
+   "text": "Cockpit Entry aperture: [850, 200, 200] box per side, <= 175,000 mm2 per side, visible from above",
+   "status": "rule",
+   "note": "",
+   "limit": {
+    "box": [
+     850,
+     200,
+     200
+    ],
+    "area_per_side": 175000
+   }
+  },
+  "C3.16.11": {
+   "line": 2440,
+   "text": "EC Louvre Cooling: inside RV-BW-APERTURE, exposed faces within 50 mm",
+   "status": "rule",
+   "note": "plan inclusion; inset depth 6 mm (design)"
+  },
+  "C3.16.13": {
+   "line": 2452,
+   "text": "Rear cooling exit rearward of XR-55",
+   "status": "rule",
+   "note": ""
+  },
+  "C3.16.other": {
+   "line": 2387,
+   "text": "Nose, driver-cooling, FW actuator / adjuster, FSU, F-scoop, floor, rocket, R-scoop, RSU, R-tyre sensor, RIS apertures",
+   "status": "not_applicable",
+   "note": "not used by the design"
+  },
+  "C3.17.fairings": {
+   "line": 2511,
+   "text": "Suspension fairings: chord, aspect, incidence, driveshaft",
+   "status": "rule",
+   "note": "design data (links are drawn by the engine)"
+  },
+  "C8.16.pos1": {
+   "line": 5000,
+   "text": "Position-1 camera",
+   "status": "rule",
+   "note": ""
+  },
+  "C8.16.pos2": {
+   "line": 5005,
+   "text": "Position-2 cameras in RV-CAMERA-2",
+   "status": "rule",
+   "note": ""
+  },
+  "C8.16.pos3": {
+   "line": 5015,
+   "text": "Position-3 cameras",
+   "status": "rule",
+   "note": ""
+  },
+  "C8.16.pos4": {
+   "line": 5025,
+   "text": "Position-4 (T-cam)",
+   "status": "rule",
+   "note": ""
+  },
+  "C8.16.pos5": {
+   "line": 5030,
+   "text": "Position-5 (360) camera",
+   "status": "not_applicable",
+   "note": "optional, omitted"
+  },
+  "C8.16.pos6": {
+   "line": 5037,
+   "text": "Position-6 camera in the RIS facing rearwards",
+   "status": "rule",
+   "note": ""
+  },
+  "C8.safety_decal": {
+   "line": 4800,
+   "text": "Safety decal cluster",
+   "status": "rule",
+   "note": "design data (runtime canvas)"
+  },
+  "C8.markings": {
+   "line": 4800,
+   "text": "Race number and make name markings",
+   "status": "rule",
+   "note": "design data (runtime canvas)"
+  },
+  "C12.2.1.template": {
+   "line": 6069,
+   "text": "RV-COCKPIT-ENTRY keep-out, visible from above, hidden from the sides",
+   "status": "rule",
+   "note": "CAD-only: estimated 850 x 400 (bounded by the C3.16.10 box); corner intrusions reported as WARN"
+  },
+  "C12.2.1.head_sides": {
+   "line": 6076,
+   "text": "Survival-cell sides at the head <= 550 apart",
+   "status": "rule",
+   "note": "",
+   "limit": 550
+  },
+  "C12.2.2.c": {
+   "line": 6082,
+   "text": "Survival cell minimum: RV-CH-FRONT-MIN (text) and RV-CH-MID-MIN (CAD)",
+   "status": "rule",
+   "note": "RV-CH-FRONT-MIN checked; RV-CH-MID-MIN (FIA-LEG-0001) is CAD-only"
+  },
+  "C12.2.2.other": {
+   "line": 6080,
+   "text": "Survival-cell extents, material removal, 100 mm structural section, convex-polygon match at XA",
+   "status": "not_modelled",
+   "note": "internal structure, not modelled"
+  },
+  "C12.4.2.a": {
+   "line": 6320,
+   "text": "Principal roll structure: structure at [XC+55, 0, 968]",
+   "status": "rule",
+   "note": ""
+  },
+  "C12.4.2.b": {
+   "line": 6322,
+   "text": "Z 950 section >= 6000 mm2 and not smaller below",
+   "status": "rule",
+   "note": "",
+   "limit": 6000
+  },
+  "C12.4.2.c": {
+   "line": 6325,
+   "text": "Above Z 935: tangent continuous, no concave radius, convex R >= 20",
+   "status": "rule",
+   "note": "",
+   "limit": 20
+  },
+  "C12.4.2.d": {
+   "line": 6336,
+   "text": "Z 910 section >= 10,000 mm2 and holding a 70 mm axis-aligned square, maintained below",
+   "status": "rule",
+   "note": "",
+   "limit": {
+    "area": 10000,
+    "square": 70
+   }
+  },
+  "C12.4.2.strap": {
+   "line": 6346,
+   "text": "Unobstructed 60 x 30 strap opening, visible in side view",
+   "status": "rule",
+   "note": "",
+   "limit": [
+    60,
+    30
+   ]
+  },
+  "C12.4.3.halo": {
+   "line": 6358,
+   "text": "Secondary Roll Structure: front fixing axis XC-975 / Z 660, rear mounting faces on Z 695, FIA 8869",
+   "status": "cad_not_public",
+   "note": "REG.HALO (D1): fixing axis, Z 695 faces and design A hard; the 8869 shape itself is CAD-only (soft +-5 %)"
+  },
+  "C12.5.helmet_rear": {
+   "line": 6392,
+   "text": "Rearmost part of the helmet between XC-125 and XC-50",
+   "status": "rule",
+   "note": ""
+  },
+  "C12.5.helmet_line": {
+   "line": 6394,
+   "text": "Helmet below the line from the halo front fixing to 75 mm under the roll-hoop top",
+   "status": "rule",
+   "note": ""
+  },
+  "C12.5.steering_wheel": {
+   "line": 6397,
+   "text": "Steering wheel below that line, 50 mm behind the opening, RV-COCKPIT-HELMET",
+   "status": "not_applicable",
+   "note": "the steering wheel belongs to the engine's camera-space cockpit, not the GLB"
+  },
+  "C12.6.headrest": {
+   "line": 6440,
+   "text": "Headrest pads: rear 260-380 x 75-90, sides >= 95 thick above Z 545, gap >= 320",
+   "status": "rule",
+   "note": ""
+  },
+  "C14.2.glass": {
+   "line": 7715,
+   "text": "Mirror glass 200 x 50, inboard normal 24-28 deg to X, convex R >= 400",
+   "status": "rule",
+   "note": ""
+  },
+  "C14.3.rain_light": {
+   "line": 7722,
+   "text": "Rain light position (XDIF + 750, Z 295-305, Y 0)",
+   "status": "rule",
+   "note": ""
+  },
+  "C14.3.endplate_lights": {
+   "line": 7730,
+   "text": "RW endplate lights between Z 700 and 870",
+   "status": "rule",
+   "note": ""
+  },
+  "C14.7.lateral_lights": {
+   "line": 7893,
+   "text": "Lateral safety lights (RV-LATERAL-SAFETY-LIGHT)",
+   "status": "cad_not_public",
+   "note": "CAD-only volume; see C3.7.6.bc"
+  }
+ }
+}

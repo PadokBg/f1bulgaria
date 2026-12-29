@@ -1,13 +1,15 @@
 <script setup>
 /**
- * Анализ на обиколката: скорост по дистанция (със спирачни зони), делта срещу
- * духа и картата на пистата по сектори. Чист 2D canvas — нула WebGL, едно
- * прерисуване при промяна на данните (< 1 ms за ~500 бина).
+ * Анализ на обиколката: скорост по дистанция (със спирачни зони), разликата
+ * срещу духа и картата на пистата по сектори. Чист 2D canvas — нула WebGL,
+ * едно прерисуване при промяна на данните (< 1 ms за ~500 бина).
  *
  * Данните идват от Game.getLapAnalysis() (виж договора в Index.vue):
  * бинове по 10 m по дължината на обиколката. Всичко освен `speed` е по
  * избор — липсващите графики просто не се рисуват.
  */
+import { bgGap, bgKilometres, bgSignedSeconds } from '@/game/bgFormat.js';
+import { formatLapTime } from '@/game/format.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 const props = defineProps({
@@ -16,6 +18,12 @@ const props = defineProps({
     sectorStates: { type: Array, default: () => ['none', 'none', 'none'] },
     // Очертанието на пистата (нормализирани 0..1 точки, Game.minimap.path).
     outline: { type: Array, default: null },
+    // The lap of the ghost that was on the track, as Game.getTarget() gives it
+    // ({kind, name, lapMs}): the page's resultTarget, which the Times tab
+    // compares with too. Without it the chart still has its ghost, unnamed.
+    target: { type: Object, default: null },
+    // This lap's own time, for the exact difference to `target`.
+    lapMs: { type: Number, default: null },
 });
 
 const canvasRef = ref(null);
@@ -70,21 +78,26 @@ const countZones = (values, threshold) => {
     return zones;
 };
 
-const formatKmh = (value) => value === null
-    ? '—'
-    : `${Math.round(value).toLocaleString('bg-BG')} км/ч`;
+const formatKmh = (value) => value === null ? '—' : `${Math.round(value)} км/ч`;
 
-const formatSignedSeconds = (value) => {
-    if (!Number.isFinite(value)) {
-        return '—';
+// The ghost's name as it stands after „срещу“ and „на“: „личния дух“, „Чичо
+// Падок“ and a rival's short name (both are the target's own).
+const referenceName = computed(() => (props.target?.kind === 'personal' ? 'личния дух' : props.target?.name ?? 'духа'));
+
+// The lap minus the ghost's. With both times it is the Times tab's figure; the
+// chart's last bin starts 10 m before the line and can be off by hundredths.
+const finalDifferenceMs = computed(() => {
+    const delta = finiteValues(props.analysis?.delta);
+    if (delta.length === 0) {
+        return null;
     }
-    const sign = value > 0 ? '+' : value < 0 ? '−' : '±';
-    return `${sign}${Math.abs(value).toFixed(3)} сек`;
-};
+    return Number.isFinite(props.lapMs) && Number.isFinite(props.target?.lapMs)
+        ? props.lapMs - props.target.lapMs
+        : delta[delta.length - 1] * 1000;
+});
 
 const summaryMetrics = computed(() => {
     const speed = finiteValues(props.analysis?.speed);
-    const delta = finiteValues(props.analysis?.delta);
     const metrics = [
         { label: 'Макс. скорост', value: formatKmh(speed.length ? Math.max(...speed) : null) },
         { label: 'Средна скорост', value: formatKmh(average(speed)) },
@@ -97,15 +110,20 @@ const summaryMetrics = computed(() => {
     if (fullThrottle !== null) {
         metrics.push({ label: 'Пълна газ', value: `${fullThrottle}% от обиколката` });
     }
-    if (delta.length > 0) {
+    const difference = finalDifferenceMs.value;
+    if (difference !== null) {
         metrics.push({
-            label: 'Финална делта',
-            value: formatSignedSeconds(delta[delta.length - 1]),
-            tone: delta[delta.length - 1] <= 0 ? 'text-emerald-300' : 'text-red-300',
+            label: `Срещу ${referenceName.value}`,
+            value: bgSignedSeconds(difference, 3),
+            tone: difference < 0 ? 'text-emerald-300' : difference > 0 ? 'text-red-300' : null,
         });
     }
     return metrics;
 });
+
+const chartLabel = computed(() => (finalDifferenceMs.value === null
+    ? 'Графика на скоростта по дистанция и спирачните зони'
+    : `Графика на скоростта по дистанция, спирачните зони и времето срещу ${referenceName.value}`));
 
 const sectorSummary = computed(() => props.sectorStates.slice(0, 3).map((state, index) => ({
     sector: `S${index + 1}`,
@@ -278,10 +296,10 @@ const drawSpeed = (ctx, analysis, top, height, width) => {
     ctx.textBaseline = 'top';
     ctx.fillText('км/ч', PAD.left, top + height + 4);
     ctx.textAlign = 'right';
-    ctx.fillText(`${((analysis.length ?? bins * 10) / 1000).toFixed(3)} км`, PAD.left + width, top + height + 4);
+    ctx.fillText(`${bgKilometres(analysis.length ?? bins * 10)} км`, PAD.left + width, top + height + 4);
 };
 
-/** Делта срещу духа: над нулата (изоставаш) червено, под нея зелено. */
+/** Разликата срещу духа: над нулата (изоставаш) червено, под нея зелено. */
 const drawDelta = (ctx, analysis, top, height, width) => {
     const bins = analysis.delta.length;
     const xAt = (i) => PAD.left + (i / Math.max(1, bins - 1)) * width;
@@ -303,8 +321,8 @@ const drawDelta = (ctx, analysis, top, height, width) => {
     ctx.font = '10px Figtree, system-ui, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`+${maxAbs.toFixed(2)}`, PAD.left - 6, top + 4);
-    ctx.fillText(`−${maxAbs.toFixed(2)}`, PAD.left - 6, top + height - 4);
+    ctx.fillText(bgGap(maxAbs * 1000, 2), PAD.left - 6, top + 4);
+    ctx.fillText(bgGap(-maxAbs * 1000, 2), PAD.left - 6, top + height - 4);
 
     // Запълване спрямо нулата: две части, за да е всяка в своя цвят.
     for (const sign of [1, -1]) {
@@ -337,7 +355,8 @@ const drawDelta = (ctx, analysis, top, height, width) => {
     ctx.fillStyle = 'rgba(255,255,255,0.4)';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText('делта срещу духа (s)', PAD.left, top + height + 4);
+    const time = Number.isFinite(props.target?.lapMs) ? ` ${formatLapTime(props.target.lapMs / 1000)}` : '';
+    ctx.fillText(`срещу ${referenceName.value}${time} · разлика в секунди`, PAD.left, top + height + 4);
 };
 
 /** Картата: очертанието в три цвята по състоянието на секторите. */
@@ -384,7 +403,7 @@ onMounted(() => {
     scheduleDraw();
     window.addEventListener('resize', scheduleDraw, { passive: true });
 });
-watch(() => [props.analysis, props.sectorStates, props.outline], scheduleDraw);
+watch(() => [props.analysis, props.sectorStates, props.outline, props.target], scheduleDraw);
 onBeforeUnmount(() => {
     window.removeEventListener('resize', scheduleDraw);
     if (typeof cancelAnimationFrame === 'function') {
@@ -417,7 +436,7 @@ onBeforeUnmount(() => {
                 :height="HEIGHT"
                 class="block aspect-[32/15] h-auto w-full"
                 role="img"
-                aria-label="Графика на скоростта по дистанция, спирачните зони и делтата срещу духа"
+                :aria-label="chartLabel"
                 aria-describedby="lap-analysis-summary lap-analysis-legend"
             >
                 {{ accessibleSummary }}
@@ -431,7 +450,7 @@ onBeforeUnmount(() => {
             </span>
             <span v-if="analysis.ghostSpeed?.length" class="flex items-center gap-1.5">
                 <span class="inline-block w-4 border-t-2 border-dashed border-sky-300" aria-hidden="true"></span>
-                Син пунктир: духът
+                Син пунктир: скоростта на {{ referenceName }}
             </span>
             <span class="flex items-center gap-1.5">
                 <span class="inline-block h-2.5 w-4 bg-[repeating-linear-gradient(135deg,rgba(239,68,68,.55)_0_2px,transparent_2px_4px)]" aria-hidden="true"></span>

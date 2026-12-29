@@ -1,196 +1,449 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { REDLINE, SHIFT_RPM } from './drivetrain.js';
+import { CHASE_TUNING } from './camera.js';
+import { createCockpitActions } from './cockpitActions.js';
+import { createActionOutputs } from './cockpitEvents.js';
+import { ONBOARD_EYE, ONBOARD_FRAMING } from './cockpitFraming.js';
+import { COCKPIT_LAYOUT } from './cockpitLayout.js';
+import { withSharedUniforms } from './cockpitLighting.js';
+import { PALETTE, createCockpitMaterials, shade } from './cockpitMaterials.js';
+import { WHEEL_BODY, createCockpitWheel } from './cockpitWheel.js';
+import { createCockpitDisplay } from './cockpitDisplay.js';
 import { createCockpitHands } from './cockpitHands.js';
 import { createCockpitShell } from './cockpitShell.js';
+import { createTearOff } from './cockpitTearOff.js';
 
-const DISPLAY_INTERVAL = 0.1;
+/** Distance of the steering wheel's plane ahead of the design eye (m). */
 const WHEEL_DEPTH = 0.62;
-const BASE_HALF_HEIGHT = 0.32;
-const PANEL_BOUNDS = { left: -0.18, right: 0.18, bottom: -0.115, top: 0.125 };
 
 /**
- * Camera-space cockpit. The real car supplies the exterior/halo; this small
- * assembly supplies a readable steering wheel at the driver's near plane.
- * Eleven draws including the driver's hands, no lights or external assets.
- * Solid pieces share one material.
- *
- * @param {{lowPower?: boolean}} [options]
- * @returns {{group: THREE.Group, steeringWheel: THREE.Group, update: Function, dispose: Function}}
+ * 'close': the wheel's physical size. Its body spans this share of a 16:9
+ * frame at WHEEL_SIZE_FOV_H, i.e. a real ~280 mm wheel ~0.41 m from the eye.
+ * It is fixed to the chassis like the car around it, so the FOV zooms it:
+ * ~36.5% of the width at 86° (the calibration FOV, as in Driver's Eye
+ * footage), ~44.5% at the broadcast style's 75° default and ~34% at the
+ * pilot style's 90° (camera.js onboardFovH / onboardFovPilot).
  */
-export function createCockpit({ lowPower = false } = {}) {
-    const group = new THREE.Group();
+const BODY_WIDTH_SHARE = 0.32;
+const WHEEL_SIZE_FOV_H = 96;
+/** tan(half FOV) of that sizing view (horizontal) and of the onboard vertical cap. */
+const SIZE_TAN_H = Math.tan(THREE.MathUtils.degToRad(WHEEL_SIZE_FOV_H) / 2);
+const CAPPED_TAN_V = Math.tan(THREE.MathUtils.degToRad(CHASE_TUNING.onboardFovVMax) / 2);
+/** The onboard view looks this far below the chassis horizontal (rad, camera.js). */
+const VIEW_PITCH = CHASE_TUNING.onboardPitch;
+/**
+ * 'close': lowest NDC the display housing may reach. Where the preferred
+ * sight line would push the telemetry off the bottom of the frame (wide
+ * phones, the narrow end of the FOV slider) the wheel first rises towards
+ * the rim, and only shrinks once it is up against it.
+ */
+const INSTRUMENT_FLOOR_NDC = -0.97;
+/**
+ * 'full': the wheel with both grips spans widthShare of a 16:9 frame at
+ * sizeFovH (a sizing reference, not the default FOV), and its lowest point
+ * (the grips' heel, WHEEL_BODY.lowestY) stays above floorNdc. The floor
+ * binds almost everywhere: the wheel rises to the rim line and shrinks
+ * (x0.79 at 16:9 and the broadcast style's 75°, x0.99 at 86°; the pilot
+ * style's 90° keeps the full size), so the heel sits ~97% down the frame.
+ * floorNdc is the adopted framing's (ONBOARD_FRAMING.fullFloorNdc): it
+ * encodes the owner's rule, the whole wheel in frame on every laptop.
+ * Holds on straights only: a few degrees of lock swing the outer grip's heel
+ * off the bottom edge.
+ */
+const FULL = Object.freeze({ widthShare: 0.48, sizeFovH: 86, floorNdc: ONBOARD_FRAMING.fullFloorNdc });
+const FULL_SIZE_TAN_H = Math.tan(THREE.MathUtils.degToRad(FULL.sizeFovH) / 2);
+
+/** tan of the half-height of the level 16:9 frame at 96° horizontal, the frame WHEEL_TOP_NDC is given in. */
+const REFERENCE_TAN_V = Math.tan(THREE.MathUtils.degToRad(96) / 2) / (16 / 9);
+/**
+ * NDC height of the highest the wheel's top edge may hang, in the level
+ * 16:9 frame at 96° horizontal: the adopted framing's rim sight line
+ * (ONBOARD_FRAMING.rimDeg, 10.47° below the camera's eye), under the P26 nose,
+ * whose silhouette is 7.1° below the eye straight ahead and 7.7–8.8° at the
+ * edges of the frame's middle fifth (x 40% / 60% of a 16:9 frame at 75°).
+ * So the nose reads above the wheel (the car-presence rule D2) and the front
+ * tyres and the road stay clear.
+ * The line holds for the camera's eye (ONBOARD_EYE) only: the wheel hangs
+ * from that eye while the nose is fixed to the car, so moving the eye moves
+ * one against the other. Both come from one framing run of the car contract
+ * (ONBOARD_FRAMING), and the selftests measure every sight line from it.
+ * cockpit-framing-selftest holds D2 (the nose ≥ 0.5° above the wheel and
+ * gloves across the middle fifth of the frame) in both framings on the
+ * laptop set and trips if the line stops clearing it.
+ */
+export const WHEEL_TOP_NDC = -Math.tan(THREE.MathUtils.degToRad(ONBOARD_FRAMING.rimDeg)) / REFERENCE_TAN_V;
+/**
+ * That limit as a fixed sight line: tan of its depression below the eye. The
+ * rim is a fixed angle below the eye (the cockpit is locked to the chassis),
+ * so the anchors are angles rather than screen heights.
+ */
+export const WHEEL_TOP_RIM_SLOPE = WHEEL_TOP_NDC * REFERENCE_TAN_V;
+/**
+ * Where the wheel's top edge hangs when the display fits below it:
+ * ONBOARD_FRAMING.closeDeg (14.5°) under the eye, as in Driver's Eye
+ * footage. With the view's 7° pitch the top edge then sits ~62.5% down a
+ * 16:9 frame at 86° ('close') and the display fills the band below it; a
+ * strip of the front bulkhead shows between rim and wheel. At the broadcast
+ * style's 75° the display floor binds and lifts the top edge to ~61% down
+ * (12.3° under the eye).
+ */
+export const WHEEL_TOP_SLOPE = -Math.tan(THREE.MathUtils.degToRad(ONBOARD_FRAMING.closeDeg));
+const REFERENCE_FOV_V = THREE.MathUtils.radToDeg(2 * Math.atan(REFERENCE_TAN_V));
+/**
+ * The fallback halo is a stylised stand-in, not a measured part: wave 0 grew
+ * it with the FOV (tan(fovV/2)·0.62/0.32 in x and y). It keeps that spread
+ * for the default 16:9 view, fixed like the rest of the car.
+ */
+const FALLBACK_HALO_SPREAD = 1.21;
+const NO_TELEMETRY = Object.freeze({});
+
+/**
+ * The camera eye in the cockpit group's frame. camera.js locks the group to
+ * the chassis at the design eye (group = body x Ry(π), so body x and z flip)
+ * and puts the camera ONBOARD_EYE away from it. Head motion is left out on
+ * purpose: the wheel must move with the car, not with the head.
+ */
+const EYE = Object.freeze({ x: -ONBOARD_EYE.side, y: ONBOARD_EYE.lift, z: -ONBOARD_EYE.forward });
+
+/**
+ * @typedef {object} CockpitTelemetry
+ *   Filled by Game each frame (contract K2). Every field is optional; the
+ *   cockpit and each part fall back to safe defaults. The same object is
+ *   passed on to the display, the driver and the materials: do not keep it.
+ * @property {number} [speedKph]
+ * @property {number} [gear] 0 is reverse (drivetrain).
+ * @property {number} [rpm] Visual rpm.
+ * @property {number} [upshiftRpm] Shift point of the active gearbox.
+ * @property {boolean} [limiter]
+ * @property {boolean} [manual]
+ * @property {number} [aspect] View camera aspect.
+ * @property {number} [fov] View camera vertical FOV, degrees.
+ * @property {boolean} [hasModel] The car GLB (with its own halo) is loaded.
+ * @property {number} [gLong] m/s², positive under acceleration.
+ * @property {number} [gLat] m/s².
+ * @property {THREE.Camera} [camera] Defaults to the camera the group hangs from.
+ * @property {{available: boolean, active: boolean, charge: number}|null} [overtake]
+ * @property {string|null} [lapLabel]
+ * @property {number|null} [delta] Seconds; positive is slower.
+ * @property {boolean} [launch]
+ * @property {number} [night] 0..1, the light rig's own value (never a separate hard flag).
+ * @property {boolean} [bloom] The frame has a bloom pass: the LEDs take the palette that blooms.
+ * @property {boolean} [hdr] OutputPass tone-maps the frame (composer or lightweightAa).
+ * @property {'full'|'close'} [framing] cockpitShared.js WHEEL_FRAMINGS; anything else frames 'close'.
+ * @property {import('./cockpitShared.js').ErsEstimate|null} [ers] The MGU-K stand-in (cockpitShared.js
+ *   advanceErsEstimate) for the display.
+ *
+ * The living cockpit's fields (plan v2 §6 row 2; read by cockpitActions.js):
+ * @property {import('./cockpitEvents.js').CockpitEvents} [events] Game's presentation
+ *   latches (one record for the Game's life). They switch the living cockpit
+ *   on: without them the wheel, the display and the hands get no actions and
+ *   run as before it (the wheel pulls its paddles from its own gear diff).
+ * @property {number} [time] Game's effectTime, s: the clock the events are stamped with.
+ * @property {number} [speedMs] Forward speed, m/s.
+ * @property {number} [throttle] Pedal 0..1.
+ * @property {number} [brake] Pedal 0..1.
+ * @property {number} [shiftEta] s to the automatic box's next upshift (drivetrain shiftEta), -1 for none.
+ * @property {number} [launchLit] Start lights lit on the grid, 0..5.
+ * @property {number} [radio] Team radio playing (a level, > 0 = on).
+ * @property {number} [flagYellow] Yellow zone ahead (> 0 = on).
+ * @property {number} [flagBlue] Blue flag (> 0 = on).
+ * @property {number} [flagOnset] A seq that changes at each flag onset.
+ * @property {number} [attackBehind] A car within attack range behind (0|1).
+ * @property {boolean} [replay]
+ * @property {boolean} [reducedMotion] prefers-reduced-motion or „Без мигащи ефекти“: flashes turn steady.
+ */
+
+/**
+ * The driver's cockpit. Game hangs `group` from the view camera and, in
+ * onboard, camera.js poses it every frame so it sits at the design eye in the
+ * chassis frame (contract K4): the tub, wheel, hands and fallback halo move
+ * rigidly with the car while the head moves inside it. Every visible piece
+ * is a transparent, depth-test-free draw painted in renderOrder (98 tub ..
+ * 106.15 arms) after the world's transparent queue. The one exception is the
+ * shell's early-Z mask (cockpitShell): an opaque, depth-only draw at
+ * renderOrder -1000 that lets the GPU skip world fragments under the tub.
+ *
+ * Draw budget (meshes, asserted by cockpit-selftest.mjs): wheel 5, display
+ * <= 4 (one of them a reserve), hands and arms <= 6 (the tear-off's free
+ * fist and film hidden at rest), shell <= 4 with its depth mask, fallback
+ * halo 1 (hidden whenever the GLB is loaded); at most 20 built and 18 drawn
+ * at rest, 22 000 triangles on desktop and 12 000 on low power. No scene
+ * lights, no external assets.
+ *
+ * Driver actions (living cockpit): cockpitActions.js turns telemetry.events
+ * into one set of envelopes (paddles, fingers, thumb lean, LED modes, info
+ * row, pills, flags) that the wheel, the display and the hands read in the
+ * same frame; they get them only while Game feeds events. setTearOff()
+ * hands in the visor's tear-off gesture: while it runs the left hand is off
+ * the wheel.
+ *
+ * Assembly only: cockpitMaterials owns the palette and every material;
+ * cockpitWheel, cockpitDisplay, cockpitHands and cockpitShell build the
+ * parts. This module sizes and hangs the wheel as seen from the actual eye,
+ * passes telemetry on, and owns the fallback halo. The shell is authored in
+ * metres around the design eye and the wheel's size depends on the screen's
+ * shape, so a FOV change zooms the wheel, tub, nose and halo together and
+ * they stay in register with the GLB. The exceptions keep the chosen part
+ * of the wheel on screen: in 'close', on wide phones and near the narrow end
+ * of the slider, the wheel rises towards the rim, then shrinks, to keep the
+ * display in frame; in 'full' it does the same for the grips' heel.
+ *
+ * The panel tier is fixed at creation: 'wide' (laptops, desktops) prints the
+ * face at twice the texels with every legend and lays the screen out for a
+ * small wheel; 'compact' (phones, whose 'close' framing crops the face's
+ * lower third) keeps the essentials at phone resolution. It follows the
+ * device class, never lowPower: a low-power laptop still gets 'wide'.
+ *
+ * `tearOffFactory` builds the hands' tear-off animation (living plan §4.9):
+ * called once with {hands, materials, lowPower} and stepped after the
+ * display, before the hands. It defaults to cockpitTearOff.js createTearOff,
+ * so every cockpit ships the free fist and the film (both hidden at rest);
+ * null leaves the tear-off out (tests, and Game on the rescue tier, which
+ * links only the pre-wave programs): the free fist, then never shown, wears
+ * the plain glove fabric, so the tear-off's smear program is not linked.
+ *
+ * `group` and `steeringWheel` (step 7 W2.1): empty groups to build into,
+ * instead of new ones. Game builds the cockpit from its lazy chunk, after the
+ * camera, the TV director and the grade already hold the halo group and the
+ * wheel pivot they pose, so it hands both in; the result is the same scene
+ * graph (the cockpit names them and hangs the wheel pivot first). dispose()
+ * takes the group off its parent and empties it, as it does its own.
+ *
+ * `sharedUniforms` (step 7 W3a D7-7): the car light's uniforms
+ * (createCarLightUniforms) when the cockpit is built after them, as a lazily
+ * loaded cockpit is: its lighting adopts their sun, helmet and view frame
+ * objects (cockpitLighting withSharedUniforms), so the car's paint keeps
+ * reading the cockpit's values by reference. null, as for the eager start,
+ * builds as before.
+ *
+ * @param {{lowPower?: boolean, panelTier?: 'wide'|'compact',
+ *   tearOffFactory?: ((options: {hands: object, materials: object, lowPower: boolean}) =>
+ *     {update: Function, dispose?: Function})|null,
+ *   group?: THREE.Group, steeringWheel?: THREE.Group,
+ *   sharedUniforms?: Record<string, {value: unknown}>|null}} [options]
+ * @returns {{
+ *   group: THREE.Group,
+ *   steeringWheel: THREE.Group,
+ *   update: (telemetry?: CockpitTelemetry|null, dt?: number) => void,
+ *   setLightRig: (rig: object|null) => void,
+ *   setLowShading: (low: boolean) => boolean,
+ *   setTearOff: (gesture: import('./visorTimeline.js').TearOffGesture|null) => void,
+ *   actions: import('./cockpitEvents.js').ActionOutputs,
+ *   materials: import('./cockpitMaterials.js').CockpitMaterials,
+ *   dispose: () => void,
+ * }}
+ */
+export function createCockpit({
+    lowPower = false,
+    panelTier = 'wide',
+    tearOffFactory = createTearOff,
+    group = new THREE.Group(),
+    steeringWheel = new THREE.Group(),
+    sharedUniforms = null,
+} = {}) {
     group.name = 'cockpit-interior';
-    const steeringWheel = new THREE.Group();
     steeringWheel.name = 'cockpit-steering-wheel';
     group.add(steeringWheel);
 
+    const materials = withSharedUniforms(sharedUniforms, () => createCockpitMaterials({ lowPower }));
     const resources = new Set();
-    const own = resource => { resources.add(resource); return resource; };
-    const solid = own(new THREE.MeshBasicMaterial({
-        vertexColors: true,
-        // Join the late transparent queue so smoke/ghosts stay behind the
-        // cockpit; depth testing alone cannot order opaque vs transparent.
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: false,
-        fog: false,
-    }));
-    const segments = lowPower ? 8 : 12;
-    const body = [];
-    const grips = [];
-    const controls = [];
+    // One tier for the face and the screen: they are laid out for each other.
+    const tier = panelTier === 'compact' ? 'compact' : 'wide';
 
-    const bodyShape = wheelShape();
-    body.push(tinted(extrude(bodyShape, 0.025), 0x52606c));
-    // Paddle edges sit behind the rim, using the same merged shell draw.
-    for (const side of [-1, 1]) {
-        const paddle = box(0.031, 0.13, 0.007, side * 0.172, 0.005, -0.019);
-        body.push(tinted(paddle, 0x707c87));
-        body.push(tinted(box(0.022, 0.119, 0.008, side * 0.172, 0.005, -0.014), 0x242c33));
-    }
-    // Thin alloy backing and screen bezel provide depth without a lit material.
-    controls.push(tinted(box(0.183, 0.135, 0.009, 0, 0.034, 0.028), 0x4a555f));
-    controls.push(tinted(box(0.176, 0.128, 0.012, 0, 0.034, 0.034), 0x090d11));
+    const wheel = createCockpitWheel({ lowPower, materials, panelTier: tier });
+    steeringWheel.add(wheel.object);
+    const display = createCockpitDisplay({ lowPower, materials, panelTier: tier });
+    steeringWheel.add(display.object);
 
-    for (const side of [-1, 1]) {
-        const grip = extrude(gripShape(side), 0.052);
-        grip.translate(0, 0, -0.01);
-        grips.push(tinted(grip, 0x20252a));
-        // Raised thumb rests and a muted seam define the rubber silhouette.
-        const rest = new THREE.SphereGeometry(0.022, segments, 5);
-        rest.scale(0.68, 1.25, 0.65);
-        rest.translate(side * 0.182, 0.041, 0.047);
-        grips.push(tinted(rest, 0x2d343b));
-        for (const y of [-0.062, -0.037, -0.012]) {
-            const seam = box(0.025, 0.0025, 0.002, side * 0.215, y, 0.049);
-            grips.push(tinted(seam, 0x3b4146));
-        }
-
-        for (const y of [0.085, -0.09]) {
-            controls.push(tinted(disc(0.0045, 0.003, side * 0.114, y, 0.03, 6), 0x909a9f));
-            controls.push(tinted(box(0.0045, 0.0011, 0.001, side * 0.114, y, 0.034), 0x18222c));
-        }
-    }
-
-    const buttons = [
-        [-0.141, 0.06, 0x48a7d4], [0.141, 0.06, 0x66d193],
-        [-0.15, -0.007, 0xf2bc42], [0.15, -0.007, 0x6485df],
-        [-0.143, -0.073, 0xde514b], [0.143, -0.073, 0x49b6a8],
-    ];
-    for (const [x, y, color] of buttons) {
-        controls.push(tinted(disc(0.0165, 0.007, x, y, 0.031, segments), 0x727b83));
-        controls.push(tinted(disc(0.0145, 0.008, x, y, 0.033, segments), 0x10171e));
-        controls.push(tinted(disc(0.012, 0.01, x, y, 0.038, segments), color));
-        controls.push(tinted(box(0.009, 0.0018, 0.001, x, y + 0.005, 0.044), 0xd9e7eb));
-    }
-    for (const [x, color] of [[-0.057, 0xe46c54], [0.057, 0xd9b04c]]) {
-        controls.push(tinted(disc(0.024, 0.008, x, -0.071, 0.032, segments), 0x7a8388));
-        controls.push(tinted(disc(0.02, 0.012, x, -0.071, 0.043, 10), color));
-        for (let i = 0; i < 10; i++) {
-            const angle = i * Math.PI / 5;
-            const notch = new THREE.BoxGeometry(0.002, 0.005, 0.002);
-            notch.rotateZ(-angle).translate(x + Math.sin(angle) * 0.018, -0.071 + Math.cos(angle) * 0.018, 0.05);
-            controls.push(tinted(notch, 0x263039));
-        }
-        controls.push(tinted(box(0.003, 0.014, 0.002, x, -0.066, 0.05), 0x172029));
-    }
-
-    addMerged(steeringWheel, 'cockpit-wheel-body', body, 100);
-    addMerged(steeringWheel, 'cockpit-wheel-grips', grips, 103);
-    addMerged(steeringWheel, 'cockpit-wheel-controls', controls, 104);
-
-    const panelCanvas = makeCanvas(lowPower ? 512 : 1024, lowPower ? 320 : 640);
-    if (panelCanvas) drawPanel(panelCanvas.context, lowPower ? 1 : 2);
-    const panelTexture = own(textureFromCanvas(panelCanvas?.canvas, [25, 29, 33, 255], true));
-    const panelMaterial = own(panelMaterialFor(panelTexture));
-    const face = own(new THREE.ShapeGeometry(bodyShape, 6));
-    const positions = face.attributes.position;
-    const uv = face.attributes.uv;
-    for (let i = 0; i < positions.count; i++) {
-        uv.setXY(i,
-            (positions.getX(i) - PANEL_BOUNDS.left) / (PANEL_BOUNDS.right - PANEL_BOUNDS.left),
-            (positions.getY(i) - PANEL_BOUNDS.bottom) / (PANEL_BOUNDS.top - PANEL_BOUNDS.bottom));
-    }
-    const faceMesh = new THREE.Mesh(face, panelMaterial);
-    faceMesh.name = 'cockpit-carbon-panel';
-    faceMesh.position.z = 0.027;
-    faceMesh.renderOrder = 101;
-    faceMesh.frustumCulled = false;
-    steeringWheel.add(faceMesh);
-
-    const displayCanvas = makeCanvas(lowPower ? 256 : 512, lowPower ? 160 : 320);
-    const displayTexture = own(textureFromCanvas(displayCanvas?.canvas, [7, 14, 19, 255]));
-    const displayMaterial = own(panelMaterialFor(displayTexture));
-    const display = new THREE.Mesh(own(new THREE.PlaneGeometry(0.167, 0.118)), displayMaterial);
-    display.name = 'cockpit-telemetry';
-    display.position.set(0, 0.035, 0.047);
-    display.renderOrder = 105;
-    display.frustumCulled = false;
-    steeringWheel.add(display);
-
-    const driver = createCockpitHands({ lowPower, material: solid });
-    driver.hands.name = 'cockpit-driver-hands';
-    driver.forearms.name = 'cockpit-driver-forearms';
+    const driver = createCockpitHands({ lowPower, materials });
     steeringWheel.add(driver.hands);
     group.add(driver.forearms);
 
-    const interior = createCockpitShell({ lowPower, material: solid });
-    const surround = interior.group;
-    group.add(surround);
+    // One set of driver-action outputs for the Game's life, filled first
+    // every frame and read by the wheel, the display and the hands.
+    const actions = createActionOutputs(COCKPIT_LAYOUT.buttons.length);
+    const driverActions = createCockpitActions({ lowPower, layout: COCKPIT_LAYOUT, outputs: actions });
+    const tearOff = typeof tearOffFactory === 'function' ? tearOffFactory({ hands: driver, materials, lowPower }) : null;
+    if (tearOff === null) {
+        driver.freeFist.material = materials.get('fabric');
+    }
+    /** The visor's tear-off gesture (read by reference, never written here). */
+    let gesture = null;
+
+    const interior = createCockpitShell({ lowPower, materials });
+    group.add(interior.group);
 
     const fallbackHalo = new THREE.Group();
     fallbackHalo.name = 'cockpit-fallback-halo';
     group.add(fallbackHalo);
     addMerged(fallbackHalo, 'cockpit-fallback-halo-frame', [
-        tinted(tube([[-0.79, 0.20, -1.12], [-0.48, 0.31, -1.38], [0, 0.34, -1.53],
-            [0.48, 0.31, -1.38], [0.79, 0.20, -1.12]], 0.017, lowPower ? 16 : 24), 0x242c33),
-        tinted(tube([[0, -0.19, -1.35], [0, 0.05, -1.44], [0, 0.34, -1.53]], 0.011, 8), 0x1a2026),
+        shade(tube([[-0.79, 0.20, -1.12], [-0.48, 0.31, -1.38], [0, 0.34, -1.53],
+            [0.48, 0.31, -1.38], [0.79, 0.20, -1.12]], 0.017, lowPower ? 16 : 24), PALETTE.halo.frame),
+        shade(tube([[0, -0.19, -1.35], [0, 0.05, -1.44], [0, 0.34, -1.53]], 0.011, 8), PALETTE.halo.pillar),
     ], 98);
+    fallbackHalo.scale.set(FALLBACK_HALO_SPREAD, FALLBACK_HALO_SPREAD, 1);
 
-    let elapsed = DISPLAY_INTERVAL;
-    let lastDisplay = '';
+    // Reused every frame so the per-frame material hook allocates nothing.
+    const materialContext = { group, steeringWheel, camera: null, telemetry: null };
     let disposed = false;
 
-    /** Camera owns steeringWheel.rotation.z; presentation never overwrites it. */
-    function update({ speedKph = 0, gear, rpm = 0, aspect = 16 / 9, fov = 55, hasModel = false } = {}, dt = 1 / 60) {
+    /**
+     * Camera owns steeringWheel.rotation.z (and, in onboard, the group's
+     * pose); presentation never overwrites either.
+     *
+     * @param {CockpitTelemetry|null} [telemetry]
+     * @param {number} [dt]
+     */
+    function update(telemetry, dt = 1 / 60) {
         if (disposed) return;
-        const safeAspect = finiteClamp(aspect, 0.35, 4, 16 / 9);
-        const halfHeight = Math.tan(THREE.MathUtils.degToRad(finiteClamp(fov, 25, 110, 55)) / 2) * WHEEL_DEPTH;
-        // The lining follows the body in a wide vertical FOV. A constant screen
-        // height in portrait would expose the GLB's old controls above it.
-        const liningHalfHeight = Math.tan(THREE.MathUtils.degToRad(finiteClamp(fov, 25, 150, 55)) / 2) * WHEEL_DEPTH;
-        const scale = Math.min(halfHeight / BASE_HALF_HEIGHT, halfHeight * safeAspect / 0.29) * 0.8;
+        const frame = telemetry ?? NO_TELEMETRY;
+        const { aspect = 16 / 9, fov = REFERENCE_FOV_V, hasModel = false } = frame;
+        frameWheel(finiteClamp(aspect, 0.3, 4, 16 / 9), finiteClamp(fov, 20, 120, REFERENCE_FOV_V), frame.framing);
+        fallbackHalo.visible = !hasModel;
+        // The shell (and its early-Z mask) is fitted to the P26 opening: the
+        // procedural fallback body's cockpit has another shape.
+        interior.group.visible = hasModel;
+
+        // Game.js hangs the cockpit from the view camera instead of passing one.
+        const camera = frame.camera ?? (group.parent?.isCamera ? group.parent : null);
+        materialContext.camera = camera;
+        const angle = steeringWheel.rotation.z;
+        // 1. The driver's actions, before anything reads them this frame.
+        driverActions.update(frame, dt, gesture, angle);
+        // One rule for every reader: the actions reach them only once Game
+        // feeds events. Until then the wheel keeps its own gear-diff paddle
+        // trigger, the display its pre-living screen and the hands rest.
+        const living = frame.events !== null && typeof frame.events === 'object' ? actions : null;
+        // 2. The wheel animates its own parts; optional so a wheel without
+        //    moving parts needs no stub.
+        wheel.update?.(frame, dt, living);
+        // 3. The screen, LEDs and cap lights.
+        display.update(frame, dt, living);
+        // 4. The tear-off's free hand and film. It reads the grip from the
+        //    live hands and takes no wheel angle: passing one (a double into
+        //    a call that is not always inlined) boxed a number on some frames
+        //    at rest, which the rest-allocation gate caught.
+        tearOff?.update(gesture, frame, dt, camera);
+        // 5. The driver. The camera lets the arms skip drawing and
+        //    re-uploading while off screen.
+        driver.update(angle, frame, dt, camera, living, gesture);
+        // 6. The lighting pass.
+        materialContext.telemetry = frame;
+        materials.update(materialContext, dt);
+    }
+
+    /**
+     * The visor's tear-off gesture (visorTimeline.js createGesture), read by
+     * reference every frame; null when there is no visor.
+     *
+     * @param {import('./visorTimeline.js').TearOffGesture|null} next
+     */
+    function setTearOff(next) {
+        gesture = next !== null && typeof next === 'object' ? next : null;
+    }
+
+    /**
+     * @param {number} aspect
+     * @param {number} fovV Live vertical FOV, degrees.
+     * @param {string} [framing] 'full' frames the whole wheel; anything else 'close'.
+     */
+    function frameWheel(aspect, fovV, framing) {
+        if (framing === 'full') {
+            frameFull(aspect, fovV);
+        } else {
+            frameClose(aspect, fovV);
+        }
+    }
+
+    /**
+     * 'close', the instrument view. Sizes the wheel physically
+     * (BODY_WIDTH_SHARE at WHEEL_SIZE_FOV_H for this aspect) and hangs its
+     * top edge on WHEEL_TOP_SLOPE, both measured from the actual eye. The
+     * size depends on the aspect alone (it only changes where camera.js caps
+     * the vertical FOV, below about 1.5:1): the FOV slider zooms the wheel
+     * together with the car around it. The lower grips and rotaries may leave
+     * the frame, as in helmet-cam footage; the display may not. Where it would
+     * (the one bound taken at the live FOV, through the view's pitch), the
+     * wheel rises towards the rim line first and shrinks only once it reaches
+     * it.
+     *
+     * @param {number} aspect
+     * @param {number} fovV
+     */
+    function frameClose(aspect, fovV) {
+        const tanV = Math.tan(THREE.MathUtils.degToRad(fovV) / 2);
+        const referenceTanH = Math.min(SIZE_TAN_H, CAPPED_TAN_V * aspect);
+        const distance = WHEEL_DEPTH + EYE.z;
+        const drop = WHEEL_BODY.top - WHEEL_BODY.instrumentBottom;
+        // The widest outline sits widestZ·scale nearer the eye than the plane.
+        const byWidth = BODY_WIDTH_SHARE * referenceTanH * distance
+            / (WHEEL_BODY.halfWidth + BODY_WIDTH_SHARE * referenceTanH * WHEEL_BODY.widestZ);
+        // The floor as a sight line below the eye: the view looks VIEW_PITCH
+        // down, so the frame's bottom reaches that much further down too.
+        const floorSlope = Math.tan(Math.atan(INSTRUMENT_FLOOR_NDC * tanV) - VIEW_PITCH);
+        // Highest top edge that keeps the housing above the floor at full size.
+        // The housing is nearer the eye than the top edge, so both depths enter.
+        const neededSlope = (floorSlope * (distance - WHEEL_BODY.instrumentZ * byWidth) + drop * byWidth)
+            / (distance - WHEEL_BODY.topZ * byWidth);
+        const slope = THREE.MathUtils.clamp(neededSlope, WHEEL_TOP_SLOPE, WHEEL_TOP_RIM_SLOPE);
+        const byInstruments = Math.max(0.05, slope - floorSlope) * distance
+            / (drop + slope * WHEEL_BODY.topZ - floorSlope * WHEEL_BODY.instrumentZ);
+        placeWheel(Math.min(byWidth, byInstruments), slope, distance);
+    }
+
+    /**
+     * 'full', the whole wheel. The same rule as 'close' with other anchors:
+     * the grips' outer span (gripHalfWidth at the grips' depth gripZ) sizes
+     * it, and the lowest point of the lofted grips (lowestY; lowestZ is the
+     * depth that bounds every loft vertex as seen from the eye) is the floor.
+     * Sized for the whole wheel it no longer fits under the 12° sight line,
+     * so it usually rises to the rim line and shrinks slightly there.
+     *
+     * @param {number} aspect
+     * @param {number} fovV
+     */
+    function frameFull(aspect, fovV) {
+        const tanV = Math.tan(THREE.MathUtils.degToRad(fovV) / 2);
+        // Portrait windows keep 'close''s limit: the vertical cap sizes them.
+        const referenceTanH = Math.min(FULL_SIZE_TAN_H, CAPPED_TAN_V * aspect);
+        const distance = WHEEL_DEPTH + EYE.z;
+        const drop = WHEEL_BODY.top - WHEEL_BODY.lowestY;
+        const byWidth = FULL.widthShare * referenceTanH * distance
+            / (WHEEL_BODY.gripHalfWidth + FULL.widthShare * referenceTanH * WHEEL_BODY.gripZ);
+        const floorSlope = Math.tan(Math.atan(FULL.floorNdc * tanV) - VIEW_PITCH);
+        const neededSlope = (floorSlope * (distance - WHEEL_BODY.lowestZ * byWidth) + drop * byWidth)
+            / (distance - WHEEL_BODY.topZ * byWidth);
+        const slope = THREE.MathUtils.clamp(neededSlope, WHEEL_TOP_SLOPE, WHEEL_TOP_RIM_SLOPE);
+        const byFloor = Math.max(0.05, slope - floorSlope) * distance
+            / (drop + slope * WHEEL_BODY.topZ - floorSlope * WHEEL_BODY.lowestZ);
+        placeWheel(Math.min(byWidth, byFloor), slope, distance);
+    }
+
+    /**
+     * Hangs the wheel's top edge on `slope` (tan below the eye) at `scale`.
+     *
+     * @param {number} scale
+     * @param {number} slope
+     * @param {number} distance Eye to wheel plane, m.
+     */
+    function placeWheel(scale, slope, distance) {
         steeringWheel.scale.setScalar(scale);
-        steeringWheel.position.set(0, -halfHeight * 0.52, -WHEEL_DEPTH);
+        steeringWheel.position.set(0,
+            EYE.y + slope * (distance - WHEEL_BODY.topZ * scale) - WHEEL_BODY.top * scale,
+            -WHEEL_DEPTH);
         // Fingers keep contact with the wheel while elbows stay down beside
-        // the seat. Update every frame, independently of the display throttle.
+        // the seat. Every frame, independently of the display throttle.
         driver.forearms.position.copy(steeringWheel.position);
         driver.forearms.scale.copy(steeringWheel.scale);
-        driver.update(steeringWheel.rotation.z);
-        surround.scale.set(liningHalfHeight / BASE_HALF_HEIGHT, Math.min(1.25, liningHalfHeight / BASE_HALF_HEIGHT), 1);
-        fallbackHalo.scale.set(halfHeight / BASE_HALF_HEIGHT, halfHeight / BASE_HALF_HEIGHT, 1);
-        fallbackHalo.visible = !hasModel;
-
-        elapsed = Math.min(DISPLAY_INTERVAL, elapsed + finiteClamp(dt, 0, 1, 0));
-        if (!displayCanvas || elapsed + 1e-6 < DISPLAY_INTERVAL) return;
-        const speed = Math.round(finiteClamp(speedKph, 0, 999, 0));
-        const rpmValue = Math.round(finiteClamp(rpm, 0, REDLINE, 0) / 100) * 100;
-        const gearLabel = Number.isFinite(gear) ? (gear <= 0 ? 'R' : String(Math.min(8, Math.round(gear)))) : 'N';
-        const key = `${speed}/${gearLabel}/${rpmValue}`;
-        if (key === lastDisplay) return;
-        drawDisplay(displayCanvas.context, displayCanvas.canvas.width / 512, speed, gearLabel, rpmValue);
-        displayTexture.needsUpdate = true;
-        lastDisplay = key;
-        elapsed = 0;
     }
 
     function addMerged(parent, name, parts, renderOrder) {
-        const geometry = own(mergeGeometries(parts, false));
+        const geometry = mergeGeometries(parts, false);
         for (const part of parts) part.dispose();
+        if (!geometry) throw new Error(`Cockpit: ${name} parts do not share one vertex layout`);
+        resources.add(geometry);
         geometry.computeBoundingSphere();
-        const mesh = new THREE.Mesh(geometry, solid);
+        const mesh = new THREE.Mesh(geometry, materials.get('trim'));
         mesh.name = name;
         mesh.renderOrder = renderOrder;
         mesh.frustumCulled = false;
@@ -201,241 +454,36 @@ export function createCockpit({ lowPower = false } = {}) {
         if (disposed) return;
         disposed = true;
         group.removeFromParent();
+        gesture = null;
+        tearOff?.dispose?.();
         driver.dispose();
         interior.dispose();
+        display.dispose();
+        wheel.dispose();
         for (const resource of resources) resource.dispose();
         resources.clear();
+        materials.dispose();
         group.clear();
     }
 
-    steeringWheel.position.set(0, -0.26, -WHEEL_DEPTH);
-    return { group, steeringWheel, update, dispose };
-}
-
-function wheelShape() {
-    const shape = new THREE.Shape();
-    shape.moveTo(-0.164, 0.087);
-    shape.quadraticCurveTo(-0.144, 0.122, -0.112, 0.122);
-    shape.lineTo(0.112, 0.122);
-    shape.quadraticCurveTo(0.144, 0.122, 0.164, 0.087);
-    shape.lineTo(0.177, -0.068);
-    shape.quadraticCurveTo(0.174, -0.103, 0.132, -0.107);
-    shape.lineTo(0.067, -0.107);
-    shape.lineTo(0.045, -0.091);
-    shape.lineTo(-0.045, -0.091);
-    shape.lineTo(-0.067, -0.107);
-    shape.lineTo(-0.132, -0.107);
-    shape.quadraticCurveTo(-0.174, -0.103, -0.177, -0.068);
-    shape.closePath();
-    return shape;
-}
-
-function gripShape(side) {
-    const shape = new THREE.Shape();
-    shape.moveTo(side * 0.173, 0.091);
-    shape.quadraticCurveTo(side * 0.206, 0.12, side * 0.231, 0.068);
-    shape.quadraticCurveTo(side * 0.25, -0.022, side * 0.214, -0.101);
-    shape.quadraticCurveTo(side * 0.198, -0.137, side * 0.169, -0.104);
-    shape.lineTo(side * 0.187, -0.041);
-    shape.quadraticCurveTo(side * 0.20, 0.02, side * 0.173, 0.053);
-    shape.closePath();
-    return shape;
-}
-
-function extrude(shape, depth) {
-    return new THREE.ExtrudeGeometry(shape, {
-        depth, bevelEnabled: true, bevelSegments: 1, steps: 1,
-        bevelSize: 0.004, bevelThickness: 0.004, curveSegments: 5,
-    });
-}
-
-function box(w, h, d, x, y, z) {
-    return new THREE.BoxGeometry(w, h, d).translate(x, y, z);
-}
-
-function disc(radius, depth, x, y, z, segments) {
-    return new THREE.CylinderGeometry(radius, radius, depth, segments)
-        .rotateX(Math.PI / 2).translate(x, y, z);
+    frameWheel(16 / 9, REFERENCE_FOV_V);
+    return {
+        group,
+        steeringWheel,
+        update,
+        setLightRig: rig => materials.setLightRig(rig),
+        setLowShading: low => materials.setLowShading(low),
+        setTearOff,
+        /** Read-only for callers: this frame's driver-action outputs (tests, DEV hooks). */
+        actions,
+        materials,
+        dispose,
+    };
 }
 
 function tube(points, radius, segments) {
     const curve = new THREE.CatmullRomCurve3(points.map(point => new THREE.Vector3(...point)));
     return new THREE.TubeGeometry(curve, segments, radius, 5, false);
-}
-
-/** Baked soft directional shading avoids extra cockpit lights/shader variants. */
-function tinted(source, hex) {
-    const geometry = source.index ? source.toNonIndexed() : source;
-    if (geometry !== source) source.dispose();
-    const color = new THREE.Color(hex);
-    const normal = geometry.attributes.normal;
-    const colors = new Float32Array(normal.count * 3);
-    for (let i = 0; i < normal.count; i++) {
-        const light = 0.40 + Math.max(0, normal.getZ(i)) * 0.43
-            + Math.max(0, normal.getY(i)) * 0.22 + Math.max(0, -normal.getX(i)) * 0.07;
-        colors[i * 3] = color.r * light;
-        colors[i * 3 + 1] = color.g * light;
-        colors[i * 3 + 2] = color.b * light;
-    }
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geometry.clearGroups();
-    return geometry;
-}
-
-function makeCanvas(width, height) {
-    if (typeof document === 'undefined') return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext('2d');
-    return context ? { canvas, context } : null;
-}
-
-function textureFromCanvas(canvas, rgba, staticSurface = false) {
-    const texture = canvas ? new THREE.CanvasTexture(canvas) : new THREE.DataTexture(new Uint8Array(rgba), 1, 1);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.generateMipmaps = staticSurface;
-    texture.minFilter = staticSurface ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    texture.needsUpdate = true;
-    return texture;
-}
-
-function panelMaterialFor(map) {
-    return new THREE.MeshBasicMaterial({ map, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, fog: false });
-}
-
-function drawPanel(ctx, scale) {
-    ctx.save();
-    ctx.scale(scale, scale);
-    ctx.fillStyle = '#252c32';
-    ctx.fillRect(0, 0, 512, 320);
-    // Alternating diagonal bundles give the weave depth without a normal map.
-    for (let y = 0; y < 320; y += 4) {
-        for (let x = 0; x < 512; x += 4) {
-            const horizontal = ((x / 4 - y / 4 + 160) % 4) < 2;
-            ctx.fillStyle = horizontal ? '#293139' : '#192128';
-            ctx.fillRect(x, y, 3.5, 3.5);
-            ctx.fillStyle = horizontal ? '#343d43' : '#242d34';
-            for (let thread = 1; thread < 4; thread += 1.5) {
-                ctx.fillRect(x + (horizontal ? 0 : thread), y + (horizontal ? thread : 0), horizontal ? 3.5 : 0.4, horizontal ? 0.4 : 3.5);
-            }
-        }
-    }
-    const satin = ctx.createLinearGradient(0, 0, 470, 320);
-    satin.addColorStop(0, 'rgba(156, 177, 194, 0.14)');
-    satin.addColorStop(0.35, 'rgba(3, 8, 13, 0.05)');
-    satin.addColorStop(1, 'rgba(1, 5, 10, 0.72)');
-    ctx.fillStyle = satin;
-    ctx.fillRect(0, 0, 512, 320);
-    // Lacquered accent and edge highlight follow the flat top of the shell.
-    ctx.fillStyle = '#973035';
-    roundedRect(ctx, 111, 9, 290, 5, 2);
-    ctx.fillStyle = '#e57872';
-    ctx.fillRect(132, 9, 248, 1);
-    ctx.fillStyle = '#778692';
-    ctx.fillRect(180, 19, 152, 1);
-
-    // Engraved rotary scales remain behind their raised physical knobs.
-    for (const x of [-0.057, 0.057]) {
-        const centerX = (x - PANEL_BOUNDS.left) / 0.36 * 512;
-        const centerY = (PANEL_BOUNDS.top + 0.071) / 0.24 * 320;
-        ctx.strokeStyle = '#9aa5ab';
-        ctx.lineWidth = 1.3;
-        for (let i = 0; i < 11; i++) {
-            const a = Math.PI * (0.82 + i * 0.137);
-            ctx.beginPath();
-            ctx.moveTo(centerX + Math.cos(a) * 36, centerY + Math.sin(a) * 34);
-            ctx.lineTo(centerX + Math.cos(a) * 40, centerY + Math.sin(a) * 38);
-            ctx.stroke();
-        }
-    }
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '700 12px Arial, sans-serif';
-    ctx.fillStyle = '#e0e7eb';
-    for (const [label, x, y] of [
-        ['RADIO', -0.141, 0.091], ['OT', 0.141, 0.091],
-        ['N', -0.15, 0.019], ['PIT', 0.15, 0.019],
-        ['BB', -0.057, -0.043], ['DIFF', 0.057, -0.043],
-    ]) {
-        ctx.fillText(label, (x - PANEL_BOUNDS.left) / 0.36 * 512, (PANEL_BOUNDS.top - y) / 0.24 * 320);
-    }
-    ctx.font = '700 13px Arial, sans-serif';
-    ctx.fillStyle = '#d6dde0';
-    ctx.fillText('PADOK', 256, 297);
-    ctx.restore();
-}
-
-function drawDisplay(ctx, scale, speed, gear, rpm) {
-    ctx.save();
-    ctx.scale(scale, scale);
-    const glass = ctx.createLinearGradient(0, 0, 512, 320);
-    glass.addColorStop(0, '#192b34');
-    glass.addColorStop(0.5, '#081319');
-    glass.addColorStop(1, '#03090d');
-    ctx.fillStyle = glass;
-    ctx.fillRect(0, 0, 512, 320);
-    ctx.fillStyle = '#5c7b88';
-    ctx.fillRect(0, 0, 512, 2);
-    ctx.fillStyle = '#0a1218';
-    roundedRect(ctx, 12, 8, 488, 35, 9);
-    const lit = Math.round(THREE.MathUtils.clamp((rpm - 4000) / (SHIFT_RPM - 4000), 0, 1) * 15);
-    for (let i = 0; i < 15; i++) {
-        const ledColor = i < 5 ? '#41e69e' : i < 10 ? '#fa625b' : '#76b9ff';
-        // Canvas glow is baked at the same 10 Hz as telemetry; no bloom pass.
-        ctx.shadowColor = ledColor;
-        ctx.shadowBlur = i < lit ? 8 : 0;
-        ctx.fillStyle = i < lit ? ledColor : '#23313a';
-        roundedRect(ctx, 20 + i * 32, 14, 23, 15, 4);
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = i < lit ? '#d5eeec' : '#33434c';
-        ctx.fillRect(23 + i * 32, 16, 17, 2);
-    }
-    ctx.fillStyle = '#1c333e';
-    ctx.fillRect(222, 67, 1, 176);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#aac1cc';
-    ctx.font = '600 21px Arial, sans-serif';
-    ctx.fillText('GEAR', 31, 66);
-    ctx.fillText('KM/H', 271, 66);
-    ctx.fillStyle = '#f1fbff';
-    ctx.font = '700 166px Arial, sans-serif';
-    ctx.fillText(gear, 27, 167);
-    ctx.font = '700 90px Arial, sans-serif';
-    ctx.fillText(String(speed), 255, 155);
-    ctx.fillStyle = '#9bb4c2';
-    ctx.font = '600 22px Arial, sans-serif';
-    ctx.fillText('RPM', 271, 220);
-    ctx.fillStyle = '#d2e8ef';
-    ctx.font = '600 30px Arial, sans-serif';
-    ctx.fillText(String(rpm), 334, 220);
-    ctx.fillStyle = '#314952';
-    ctx.fillRect(29, 259, 454, 2);
-    ctx.fillStyle = '#48cbae';
-    ctx.fillRect(29, 259, 454 * THREE.MathUtils.clamp(rpm / SHIFT_RPM, 0, 1), 2);
-    ctx.fillStyle = '#55d6b2';
-    ctx.font = '600 18px Arial, sans-serif';
-    ctx.fillText('PADOK', 30, 288);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#a1bac8';
-    ctx.fillText('RACE', 483, 288);
-    ctx.restore();
-}
-
-function roundedRect(ctx, x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.fill();
 }
 
 function finiteClamp(value, min, max, fallback) {

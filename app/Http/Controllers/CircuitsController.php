@@ -8,6 +8,7 @@ use App\Models\F2Race;
 use App\Models\Race;
 use App\Models\Season;
 use App\Services\Circuits\CircuitStatsService;
+use App\Services\Game\GameWeekPromo;
 use App\Support\CountryFlag;
 use App\Support\DriverName;
 use App\Support\Seo;
@@ -68,7 +69,7 @@ class CircuitsController extends Controller
         ]);
     }
 
-    public function show(string $slug): Response
+    public function show(string $slug, GameWeekPromo $gamePromo): Response
     {
         $reference = Race::query()
             ->where('jolpica_id', $slug)
@@ -107,6 +108,10 @@ class CircuitsController extends Controller
             'records' => $this->stats->getRecords($slug),
             'lastRace' => $this->stats->getLastRace($slug),
             'f2Winners' => $this->f2Winners($slug),
+            // The circuit is in the game: the race page's strip, with its own
+            // src so the game's attribution can tell the two pages apart.
+            // null when the game is off or the circuit is not in it.
+            'gameTrack' => $gamePromo->forTrack($slug, 'circuit'),
         ]);
     }
 

@@ -11,6 +11,7 @@ use App\Models\RaceDataRecap;
 use App\Models\Season;
 use App\Models\TeamNewsItem;
 use App\Services\News\Llm\LlmClient;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
@@ -292,7 +293,8 @@ it('изрязва обиколките под safety car от темпото', 
 
     expect($recap->facts['neutralisations']['count'])->toBe(1)
         ->and($recap->facts['neutralisations']['laps'])->toBe(3)   // обиколки 8, 9 и 10
-        ->and($recap->charts['neutralisations'])->toBe([['from' => 8, 'to' => 10]]);
+        // MySQL stores a JSON object with its keys in its own order; SQLite keeps ours.
+        ->and(Arr::sortRecursive($recap->charts['neutralisations']))->toBe([['from' => 8, 'to' => 10]]);
 });
 
 it('мълчи при изключен флаг', function () {

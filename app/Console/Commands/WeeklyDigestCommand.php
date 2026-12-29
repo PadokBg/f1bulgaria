@@ -14,6 +14,7 @@ use App\Models\Race;
 use App\Models\Season;
 use App\Models\TeamNewsItem;
 use App\Models\User;
+use App\Services\Newsletter\GameMailBlocks;
 use App\Services\Newsletter\NewsletterAudience;
 use App\Services\Predictions\LeaderboardService;
 use App\Services\Predictions\PredictionLockService;
@@ -24,6 +25,7 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\URL;
+use Throwable;
 
 class WeeklyDigestCommand extends Command
 {
@@ -73,6 +75,7 @@ class WeeklyDigestCommand extends Command
         NewsletterAudience $audience,
         PredictionLockService $locks,
         QuizProgressService $quizProgress,
+        GameMailBlocks $gameBlocks,
     ): int {
         $season = Season::current();
 
@@ -121,7 +124,9 @@ class WeeklyDigestCommand extends Command
         $board = $fullBoard->take(10)->values()->all();
         $f2 = $this->buildF2Recap();
         $news = $this->buildTopNews();
-        $nextRace = $this->buildNextRace($race, $locks);
+        $next = $this->findNextRace($race);
+        $nextRace = $this->buildNextRace($next, $locks);
+        $game = $this->gameBlock($gameBlocks, $race, $next);
 
         $recipients = $audience->users();
 
@@ -138,6 +143,7 @@ class WeeklyDigestCommand extends Command
                 userUnsubscribeUrl: URL::signedRoute('newsletter.user-unsubscribe', ['user' => $user->id]),
                 nextRace: $nextRace,
                 quiz: $this->quizProgress($quizProgress, $user),
+                game: $gameBlocks->forRecipient($game, $user),
             ));
         }
 
@@ -155,6 +161,7 @@ class WeeklyDigestCommand extends Command
                 f2: $f2,
                 news: $news,
                 nextRace: $nextRace,
+                game: $gameBlocks->forRecipient($game, null),
             ));
         }
 
@@ -173,14 +180,8 @@ class WeeklyDigestCommand extends Command
      *
      * @return array{name:string, url:string, deadline:string|null}|null
      */
-    private function buildNextRace(Race $race, PredictionLockService $locks): ?array
+    private function buildNextRace(?Race $next, PredictionLockService $locks): ?array
     {
-        $next = Race::query()
-            ->where('season_id', $race->season_id)
-            ->where('race_datetime_utc', '>', $race->race_datetime_utc)
-            ->orderBy('race_datetime_utc')
-            ->first();
-
         if ($next === null) {
             return null;
         }
@@ -194,6 +195,35 @@ class WeeklyDigestCommand extends Command
             // прогнозите преди неделния пуск на следващия рекап.
             'deadline' => $deadline?->isFuture() ? $this->sofia($deadline) : null,
         ];
+    }
+
+    /**
+     * The game's block, or null when building it fails. The round is already
+     * marked as sent at this point, so an exception here would lose the
+     * whole recap with no retry — an optional block must never cost that.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function gameBlock(GameMailBlocks $gameBlocks, Race $race, ?Race $next): ?array
+    {
+        try {
+            return $gameBlocks->digest($race, $next);
+        } catch (Throwable $e) {
+            report($e);
+            $this->warn("Блокът на играта се провали — дайджестът тръгва без него: {$e->getMessage()}");
+
+            return null;
+        }
+    }
+
+    /** The round after the recapped one — the prediction block and the game block both point there. */
+    private function findNextRace(Race $race): ?Race
+    {
+        return Race::query()
+            ->where('season_id', $race->season_id)
+            ->where('race_datetime_utc', '>', $race->race_datetime_utc)
+            ->orderBy('race_datetime_utc')
+            ->first();
     }
 
     private function sofia(CarbonInterface $utc): string

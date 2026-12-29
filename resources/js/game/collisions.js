@@ -18,9 +18,11 @@
  * въртящия ритник — кинематичният клон на physics.step презаписва yawRate.
  * Ниската скорост прави ефекта незабележим; не си струва специален случай.
  *
- * Чист модул без three.js/DOM — тества се в Node. Само +−×/√ (без
- * трансцендентни функции) → бит-идентичен между JS двигателите.
+ * Чист модул без three.js/DOM — тества се в Node. Само +−×/√, а sin/cos
+ * идват от dmath.js → бит-идентичен между JS двигателите.
  */
+
+import { dcos, dsin } from './dmath.js';
 
 /** Радиус на всеки от двата кръга на колата, м (полуширина на болида). */
 export const CIRCLE_RADIUS = 0.95;
@@ -156,10 +158,10 @@ function resolvePair(a, b) {
         return null;
     }
 
-    const aSin = Math.sin(a.heading);
-    const aCos = Math.cos(a.heading);
-    const bSin = Math.sin(b.heading);
-    const bCos = Math.cos(b.heading);
+    const aSin = dsin(a.heading);
+    const aCos = dcos(a.heading);
+    const bSin = dsin(b.heading);
+    const bCos = dcos(b.heading);
 
     // Най-дълбокото застъпване измежду 4-те двойки кръгове.
     let deepest = null;

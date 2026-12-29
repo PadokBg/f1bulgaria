@@ -1,0 +1,79 @@
+Природа, небе и хора — Игра (padok.bg)
+
+Всеки файл в broad/, dry/, palm/, sand/ и wood/ е наша обработка на снимките и моделите от списъка: дърветата, листата
+по клоните и далечните картинки правят нашите програми. Иглите на боровете, листата на палмите и агавето са рисувани от нас.
+sky/ е сметнато от нашето поле за облаци, без чужди снимки. people/ има свой лиценз: people/LICENSE.txt (Microsoft Rocketbox, MIT).
+<пакет>/foliage-m.webp и bark-m.webp са foliage.webp и bark.webp на същия пакет, умалени наполовина (средно ниво).
+fronts/ е изрязана от фасадите в ../city/ (важи ../city/LICENSE.txt), по две къщи в картинка: monaco, miami, italy и plain
+  от monaco-*.webp (miami и plain и от baku-*.webp), baku от baku-*.webp, marina, vegas и gulf от marina-*.webp; файловете с „-l“ са светлината зад прозорците им.
+
+Лиценз на всички източници по-долу: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
+  Poly Haven, https://polyhaven.com/license ; ambientCG, https://docs.ambientcg.com/license/ (прочетени и свалени на 23.12.2026).
+Атрибуция не се изисква; записана е тук за произхода.
+
+Източник (автор): пакети
+- https://ambientcg.com/a/Bark001  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/Bark004  (Lennart Demes, ambientCG): wood
+- https://ambientcg.com/a/Bark006  (Lennart Demes, ambientCG): sand
+- https://ambientcg.com/a/Bark009  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/Foliage001  (Lennart Demes, ambientCG): broad, dry, sand, palm, wood
+- https://ambientcg.com/a/Foliage002  (Lennart Demes, ambientCG): broad, dry, sand, wood
+- https://ambientcg.com/a/Foliage003  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/Foliage004  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/Foliage005  (Lennart Demes, ambientCG): dry, sand, palm
+- https://ambientcg.com/a/Foliage006  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/Grass004  (Lennart Demes, ambientCG): broad, palm
+- https://ambientcg.com/a/Ground013  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/Leaf003  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/LeafSet001  (Lennart Demes, ambientCG): broad, dry, wood
+- https://ambientcg.com/a/LeafSet003  (Lennart Demes, ambientCG): dry, sand, palm
+- https://ambientcg.com/a/LeafSet004  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/LeafSet010  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/LeafSet013  (Lennart Demes, ambientCG): broad, dry, palm, wood
+- https://ambientcg.com/a/LeafSet014  (Lennart Demes, ambientCG): broad, wood
+- https://ambientcg.com/a/LeafSet015  (Lennart Demes, ambientCG): palm
+- https://ambientcg.com/a/LeafSet016  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/LeafSet018  (Lennart Demes, ambientCG): broad
+- https://ambientcg.com/a/LeafSet019  (Lennart Demes, ambientCG): broad, dry, sand, wood
+- https://ambientcg.com/a/LeafSet022  (Lennart Demes, ambientCG): broad, sand, palm
+- https://ambientcg.com/a/LeafSet024  (Lennart Demes, ambientCG): broad, wood
+- https://ambientcg.com/a/PineNeedles001  (Lennart Demes, ambientCG): dry
+- https://polyhaven.com/a/aerial_beach_01  (Rob Tuytel): sand
+- https://polyhaven.com/a/anthurium_botany_01  (Rob Tuytel, Rico Cilliers): palm
+- https://polyhaven.com/a/bark_bluegum  (Dimitrios Savva): palm
+- https://polyhaven.com/a/bark_brown_02  (Rob Tuytel): dry
+- https://polyhaven.com/a/chinese_cedar_bark  (Charlotte Baglioni): dry
+- https://polyhaven.com/a/dense_sand  (Dimitrios Savva): sand
+- https://polyhaven.com/a/fern_02  (Poly Haven): wood
+- https://polyhaven.com/a/fir_sapling_medium  (Rob Tuytel, Rico Cilliers): broad, dry, sand, palm, wood
+- https://polyhaven.com/a/forest_leaves_02  (Poly Haven): wood
+- https://polyhaven.com/a/forest_leaves_04  (Rob Tuytel): broad
+- https://polyhaven.com/a/forrest_ground_01  (Poly Haven): wood
+- https://polyhaven.com/a/forrest_sand_01  (Rob Tuytel): dry
+- https://polyhaven.com/a/grass_ground  (Charlotte Baglioni): palm
+- https://polyhaven.com/a/grass_medium_01  (Rob Tuytel, Rico Cilliers): palm, wood
+- https://polyhaven.com/a/grass_medium_02  (Rico Cilliers): palm, wood
+- https://polyhaven.com/a/gravelly_sand  (Dario Barresi): sand
+- https://polyhaven.com/a/jacaranda_tree  (Rob Tuytel, Rico Cilliers): palm
+- https://polyhaven.com/a/japanese_camphor_bark  (Charlotte Baglioni): palm
+- https://polyhaven.com/a/japanese_sycamore  (Charlotte Baglioni): broad, palm, wood
+- https://polyhaven.com/a/jolcham_oak_bark_01  (Charlotte Baglioni): dry
+- https://polyhaven.com/a/metasequoia_bark  (Charlotte Baglioni): broad
+- https://polyhaven.com/a/namaqualand_stones_01  (Greg Zaal, Jenelle van Heerden): dry, sand
+- https://polyhaven.com/a/nettle_plant  (Poly Haven): wood
+- https://polyhaven.com/a/othonna_cerarioides  (James Ray Cock, Jenelle van Heerden): sand
+- https://polyhaven.com/a/pachira_aquatica_01  (Rob Tuytel, Rico Cilliers): palm
+- https://polyhaven.com/a/palm_bark  (Charlotte Baglioni): dry, sand, palm
+- https://polyhaven.com/a/palm_tree_bark  (Dimitrios Savva, Rico Cilliers): palm
+- https://polyhaven.com/a/pine_bark  (Dimitrios Savva): dry, sand
+- https://polyhaven.com/a/rock_moss_set_01  (Poly Haven): wood
+- https://polyhaven.com/a/rock_moss_set_02  (Poly Haven): wood
+- https://polyhaven.com/a/rocky_trail  (Amal Kumar): dry
+- https://polyhaven.com/a/sakura_bark  (Poly Haven): wood
+- https://polyhaven.com/a/searsia_burchellii  (James Ray Cock, Jenelle van Heerden): dry, sand
+- https://polyhaven.com/a/searsia_lucida  (Poly Haven): wood
+- https://polyhaven.com/a/tree_bark_03  (Rob Tuytel): broad
+- https://polyhaven.com/a/tree_stump_01  (Poly Haven): wood
+- https://polyhaven.com/a/wild_rooibos_bush  (James Ray Cock, Jenelle van Heerden): dry, sand, wood
+- https://polyhaven.com/a/withered_grass  (Charlotte Baglioni): dry
+- https://polyhaven.com/a/yellow_flower_mulch  (Dimitrios Savva): palm

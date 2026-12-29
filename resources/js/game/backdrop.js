@@ -1,765 +1,679 @@
 /**
- * Фонови силуети на хоризонта: ридове, гора, скайлайн, дюни или море на
- * 900-1500 m от трасето. Две задачи: (1) идентичност — Спа е долина между
- * хълмове, Баку е град, Зандвоорт е дюни; (2) да скрият ръба на терена и
- * правата линия, където плоската земя среща небето.
+ * The horizon: ridges, woods, a skyline or dunes on a ring round the camera,
+ * and at night a low glow behind them. It gives a place its character (Spa is
+ * a valley between hills, Baku a city) and covers the edge of the land and the
+ * straight line where flat ground meets the sky.
  *
- * Геометрия: 1-3 неосветени ленти (MeshBasicMaterial, vertex цветове) по
- * заоблен правоъгълник около bounding box-а на трасето — не кръг около
- * центроида: при Спа (2.5 × 1.6 km) кръг с радиус 1 km минава през пистата.
- * Цветовете са предварително смесени към цвета на мъглата по слой (0.55 /
- * 0.72 / 0.86 — въздушна перспектива); най-външният слой е с fog: false,
- * защото на fogFar линейната мъгла го изтрива напълно, а той е този, който
- * трябва да се вижда над мъглата като силует. Вътрешните са с мъгла: така
- * потъват естествено в нея, независимо от модела на мъглата (атмосферният
- * пакет подменя fog chunk-овете глобално — ние не пипаме там).
+ * - The ring follows the camera, with a little parallax (DRIFT). Built round
+ *   the lap, its far side stood 2.3–3.9 km away, behind the camera's 2,200 m
+ *   far plane: up to 44 % of it was cut out, exactly straight ahead.
+ * - No layer takes the scene's fog. At these distances that fog is complete
+ *   and painted the ridges as one pale wall. A layer carries its own share of
+ *   haze in the vertex colours, and the material's colour is the fog's horizon
+ *   as it is drawn now (atmosphere.js FOG_UNIFORMS), so the ring follows the
+ *   phone's dimmer sky and the rain.
+ * - Where the lap's own far trees and houses stand before the ring in full fog
+ *   (circuits.js look.backdrop.mist), its foot lies in the same fog: before
+ *   dark hills and roofs they stood as white shapes.
+ * - Nothing on the ring is brighter than the sky just above it, on any tier
+ *   and in any weather (backdrop-selftest): paler than the sky, a ridge reads
+ *   as cut paper. LIGHT and MIST_LIGHT carry that rule.
  *
- * Няма анимация (update е no-op по договор — запазен за облаци/паралакс),
- * няма сенки, ~1-5 k триъгълника. Модулът не пипа document при зареждане;
- * нощните прозорци са canvas текстура, която в Node просто липсва.
+ * Unlit, no shadows: one program, which every circuit and tier links anyway.
  */
 
 import * as THREE from 'three';
+import { FOG_UNIFORMS } from './atmosphere.js';
+import { lookFor } from './circuits.js';
+import { nightSkyAt } from './nightFlood.js';
+import { hashString, mulberry32 } from './random.js';
+import { soloSpawnIndex } from './sim.js';
+import { surfaceTierFor } from './surfaceShader.js';
+import { groundLevel, v2Road } from './terrain.js';
 
 /**
- * Типове фон по подразбиране, когато circuit.look.backdrop липсва (преди
- * атмосферния пакет или за писта без запис): извеждат се от старите полета
- * на CircuitStyle. Експортирани, за да може атмосферата да ги ползва като
- * отправна точка.
+ * The layers' radii round the camera, metres. With DRIFT no part of the ring
+ * goes farther than 2,150 m, just inside the far plane, or comes nearer than
+ * 900: what stands across the lap comes out from behind the ring as the camera
+ * nears it (how pale the fog has made it by then: `mist`).
  */
-export const BACKDROP_DEFAULTS = Object.freeze({
-    /** Релеф над това е планинска писта (Спа 55, RBR 65). */
-    mountainAmplitude: 30,
-    height: Object.freeze({ mountains: 160, treeline: 45, skyline: 90, dunes: 28, sea: 60 }),
-    /** Разстояние от bbox-а на трасето до най-външния слой, m. */
-    distance: Object.freeze({ min: 900, max: 1500, fogFarRatio: 0.9 }),
-    /** Радиуси на слоевете като дял от разстоянието (навътре → навън). */
-    layerRatios: Object.freeze([0.62, 0.8, 1.0]),
-    /** Колко от цвета на мъглата поема всеки слой. */
-    fogMix: Object.freeze([0.55, 0.72, 0.86]),
-});
+const RADII = Object.freeze({ front: 1250, near: 1480, middle: 1690, far: 1900, glow: 1960 });
 
-/** Колко под нивото на земята слиза долният ръб — скрива стъпката на терена. */
-const BOTTOM_DROP = 5;
+/** How far the ring stays behind the camera at the lap's farthest point from its middle, metres. */
+const DRIFT = 90;
 
-/** Огледало на buildGround в mesh.js — нивото на хоризонталната равнина. */
-const GROUND = { runoffWidth: 8, runoffDrop: 0.035, sink: 1.4, reliefShare: 0.35 };
+/** Cameras stand off the road too: the broadcast helicopter up to 250 m from the car. */
+const CAMERA_MARGIN = 250;
 
-/** Нощен скайлайн: метри на една клетка прозорец и клетки в една текстура. */
-const WINDOW_METRES = 4;
+/** Metres under the ground level where the layers start: the land's own steps never open a gap. */
+const FOOT = 5;
+
+/**
+ * The share of the horizon's colour in a layer: the air between it and the
+ * camera. The steps between the rows keep three rows of hills three; pale enough
+ * to hide what the fog has whitened, they were one sheet (`mist` hides it).
+ */
+const HAZE = Object.freeze({ front: 0.4, near: 0.5, middle: 0.65, far: 0.82 });
+
+/** What the air adds: a little bluer than the horizon behind it, or far hills read as grey card. */
+const AIR = new THREE.Color(0.92, 0.99, 1.12);
+
+/**
+ * The foot of the woods and the near hills, the same all round: the horizon's
+ * own colour, which the scene's fog gives the ground before them, so far under
+ * the land that about half of it is left at the ground line. With none the
+ * ground showed as a pale line under dark woods; with all of it the woods
+ * dissolved.
+ */
+const MIST = new THREE.Color(1, 1, 1);
+const MIST_FOOT = 25;
+const FULL = () => 1;
+
+/**
+ * The ring's brightness as a share of the fog's horizon: opposite the sun, and
+ * towards it. The fog has one mean for all directions; the sky just over the
+ * ridges has not: opposite the sun it falls to 0.39 of that mean in the
+ * desktop's photograph, 0.58 in the phone's clear sky and 0.73 under clouds.
+ * The rescue tier's overcast sky keeps a bright sun, so R stays `clear`.
+ */
+const LIGHT = Object.freeze({ clear: [0.38, 0.97], phone: [0.58, 0.97], clouds: [0.66, 0.85] });
+
+/**
+ * The same for the sky right over the land, on phones much paler than over a
+ * hilltop: the upper line of a circuit's `mist`, so that a roof or a hill which
+ * ends below it melts into the sky instead of standing before it as a white
+ * wall. `clear` holds under the photograph's darkest sky, 110° from the sun.
+ * `dome`: the phone's overcast sky, equally bright all round.
+ */
+const MIST_LIGHT = Object.freeze({ clear: [0.42, 0.84], phone: [0.78, 0.88], dome: [0.88, 0.88], clouds: [0.64, 0.72] });
+
+/** Metres over the mist until a top has all of its own colour: a dark edge just over the line drew dashes along the towns. */
+const MIST_RISE = 20;
+
+/**
+ * The night sky where the glow ends, linear, 11.3° up (tangent 0.2): the same
+ * in every direction and on all night circuits (nightFlood.js NIGHT_SKY; without
+ * visuals v2 and on the rescue tier the Preetham sky of atmosphere.js
+ * PRESETS.night). The strip is opaque, because a transparent one is a program of
+ * its own: its last row is this colour, so its edge does not show against the sky.
+ */
+const NIGHT_SKY = new THREE.Color(...nightSkyAt(Math.sin(Math.atan(0.2))));
+const NIGHT_SKY_PREETHAM = new THREE.Color(0.0792, 0.0647, 0.0558);
+
+/** How bright the haze over a lit town is, of that sky: its roofs stay a dark line before it. */
+const TOWN_NIGHT = 0.75;
+
+/** The same before the blue black sky: the town's own warm light, for a blue haze made its houses violet. */
+const TOWN_HAZE = new THREE.Color(0.0305, 0.0272, 0.0232);
+
+/** Rows of the glow strip: the tangent of the elevation, the share of the glow. */
+const GLOW_ROWS = Object.freeze([[-0.08, 1], [0.02, 0.85], [0.07, 0.4], [0.13, 0.1], [0.2, 0]]);
+
+/** The night windows' map: metres of one repeat and cells across. */
+const WINDOW_REPEAT = 64;
 const WINDOW_CELLS = 16;
 
-/**
- * @typedef {object} BackdropOptions
- * @property {boolean} [lowPower]
- * @property {object} [quality]        game.quality — приема се по договор; фонът е еднакво евтин навсякъде
- * @property {object} [look]           Замества circuit.look
- * @property {number} [groundLevel]    terrain.groundLevel(track, circuit); default — формулата на mesh.buildGround
- * @property {number} [fogColor]       Цвят на мъглата; default look.fog.colour → atmosphere.fogColor
- * @property {boolean} [night]         default look.preset === 'night' → atmosphere.night
- */
+const BLACK = new THREE.Color(0, 0, 0);
+
+const LAYERS = Object.freeze({ mountains, treeline, skyline, dunes, woods, sea });
 
 /**
  * @typedef {object} Backdrop
  * @property {THREE.Group} group
- * @property {(camera?: THREE.Camera) => void} update
+ * @property {(camera?: THREE.Camera) => void} update  Every frame: moves the ring with the camera
  * @property {() => void} dispose
- * @property {{type: string, layers: number, distance: number}} stats
+ * @property {{type: string, layers: number}} stats
+ */
+
+/**
+ * What the layers are built with.
+ *
+ * @typedef {object} Ring
+ * @property {number} ground  World height of the ground level
+ * @property {number} lift  Metres that keep hills and towns over the eye from the lap's highest places too
+ * @property {number} mist  Metres over the ground up to which the layers lie in the fog, 0 for none
+ * @property {THREE.Color} base  Added to every vertex colour
+ * @property {(turn: number) => number} light  Brightness by azimuth (radians)
+ * @property {(turn: number) => number} mistLight  The same for the mist's upper line
+ * @property {number} seed
+ * @property {number} foliage  The circuit's own green
+ * @property {number[]} [gap]  Where the first layer leaves the sea free, and the sea's arc
+ * @property {boolean} lit  Night windows on the skyline: its strips carry their map's coordinates
+ * @property {boolean} soft  The phone's window map
+ * @property {THREE.Color} sky  The night sky over the glow
+ * @property {THREE.Material} material
+ * @property {(name: string, mesh: THREE.Mesh) => THREE.Mesh} add  The ring frees what the mesh is made of
  */
 
 /**
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {BackdropOptions} [options]
+ * @param {{lowPower?: boolean, quality?: object|null, look?: object|null, visualsV2?: boolean}} [options] The track meshes' shared options
  * @returns {Backdrop}
  */
 export function buildBackdrop(track, circuit, options = {}) {
-    const look = resolveLook(track, circuit, options);
+    const look = options.look ?? lookFor(circuit);
+    const { type, also = [], glow, mist, gap } = look.backdrop;
+    const night = circuit.atmosphere?.night === true;
     const group = new THREE.Group();
     group.name = 'backdrop';
-    const disposables = [];
 
-    const stats = { type: look.type, layers: 0, distance: look.distance };
-
-    if (look.type !== 'none') {
-        const frame = boundsFrame(track);
-        const builders = { mountains, treeline, skyline, dunes, sea };
-        for (const mesh of builders[look.type](frame, look, disposables)) {
+    const unlit = () => new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: false });
+    const shared = unlit();
+    const disposables = new Set();
+    const lift = track.elevationRange * 0.8;
+    /** @type {Ring} */
+    const ring = {
+        ground: groundLevel(track, circuit),
+        lift,
+        mist: mist ? mist + lift : 0,
+        base: BLACK,
+        ...(night ? { light: FULL, mistLight: FULL } : dayLight(circuit, look, options)),
+        seed: hashString(`backdrop:${track.slug}`),
+        foliage: circuit.foliage,
+        gap,
+        lit: night && type === 'skyline',
+        soft: options.lowPower === true,
+        sky: v2Road(options) ? NIGHT_SKY : NIGHT_SKY_PREETHAM,
+        material: shared,
+        add(name, mesh) {
+            mesh.name = `backdrop-${name}`;
             group.add(mesh);
-            stats.layers++;
-        }
-    }
+            disposables.add(mesh.geometry).add(mesh.material).add(mesh.material.map);
 
-    let disposed = false;
+            return mesh;
+        },
+    };
+
+    for (const layer of type === 'none' ? [] : [look.backdrop, ...also]) {
+        LAYERS[layer.type](ring, layer);
+    }
+    const sky = glow ? nightGlow(ring, glow, unlit()) : null;
+
+    const middle = lapMiddle(track);
+    const drift = DRIFT / (middle.reach + CAMERA_MARGIN);
+
+    // three calls this before every draw of the ring (Material.js): the warm-up's frames come without an update(),
+    // and the photograph has changed the fog's horizon since the build.
+    const dye = () => {
+        // Before the tone curve, which these rings still go through.
+        const horizon = FOG_UNIFORMS.uFogHorizon.value.light ?? FOG_UNIFORMS.uFogHorizon.value;
+        const tint = shared.color;
+        if (ring.lit) {
+            // A town stands in its own glow: in the fog's night blue it was violet before a brown sky.
+            tint.copy(ring.sky === NIGHT_SKY ? TOWN_HAZE : NIGHT_SKY_PREETHAM).multiplyScalar(ring.sky === NIGHT_SKY ? 1 : TOWN_NIGHT);
+            return;
+        }
+        tint.r = horizon.x;
+        tint.g = horizon.y;
+        tint.b = horizon.z;
+    };
+    shared.onBeforeRender = dye;
+
+    /** @param {{x: number, z: number}} eye */
+    const follow = (eye) => {
+        group.position.x = eye.x + (middle.x - eye.x) * drift;
+        group.position.z = eye.z + (middle.z - eye.z) * drift;
+    };
+
+    /** @param {THREE.Camera} [camera] */
+    const update = (camera) => {
+        dye();
+        if (camera) {
+            follow(camera.position);
+            if (sky !== null) {
+                // The glow is sky: its rows stand at fixed angles over the camera.
+                sky.position.y = camera.position.y;
+            }
+        }
+    };
+
+    // The still frame behind „Карай“ is drawn before the first update: until then the ring stands round the car.
+    const start = soloSpawnIndex(track);
+    follow({ x: track.xs[start], z: track.zs[start] });
+    if (sky !== null) {
+        sky.position.y = track.ys[start];
+    }
+    update();
 
     return {
         group,
-        stats,
-        update() {
-            // Фонът е статичен; договорът предвижда камера за бъдещ паралакс.
-        },
+        stats: { type, layers: group.children.length },
+        update,
         dispose() {
-            if (disposed) {
-                return;
-            }
-            disposed = true;
             for (const resource of disposables) {
-                resource.dispose();
+                resource?.dispose();
             }
-            disposables.length = 0;
+            disposables.clear();
             group.clear();
         },
     };
 }
 
-// ── Look ─────────────────────────────────────────────────────────────────
-
 /**
- * @param {import('./track.js').Track} track
- * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {BackdropOptions} options
- */
-function resolveLook(track, circuit, options) {
-    const look = options.look ?? circuit.look ?? {};
-    const backdrop = look.backdrop ?? {};
-    const type = validType(backdrop.type) ?? inferType(circuit);
-    const night = options.night ?? (look.preset === 'night' || circuit.atmosphere?.night === true);
-    const fogFar = look.fog?.far ?? circuit.atmosphere?.fogFar ?? 1100;
-    const { min, max, fogFarRatio } = BACKDROP_DEFAULTS.distance;
-
-    return {
-        type,
-        night,
-        distance: backdrop.distance ?? Math.min(max, Math.max(min, fogFar * fogFarRatio)),
-        height: backdrop.height ?? BACKDROP_DEFAULTS.height[type] ?? 0,
-        colour: new THREE.Color(backdrop.colour ?? defaultColour(type, circuit, night)),
-        fog: new THREE.Color(options.fogColor ?? look.fog?.colour ?? circuit.atmosphere?.fogColor ?? 0xbcd3e6),
-        groundLevel: options.groundLevel ?? groundLevelOf(track, circuit, look.terrain?.relief ?? 1),
-        seed: hashString(`backdrop:${track.slug}`),
-    };
-}
-
-/**
- * @param {unknown} type
- * @returns {string|null}
- */
-function validType(type) {
-    return typeof type === 'string' && ['mountains', 'treeline', 'skyline', 'dunes', 'sea', 'none'].includes(type)
-        ? type
-        : null;
-}
-
-/**
- * Без look.backdrop: планини при голям релеф, скайлайн за градските писти,
- * дюни при пясъчен терен, гора при дървета, иначе нищо.
+ * The ring's brightness by azimuth on a day circuit (LIGHT, MIST_LIGHT). A
+ * session that starts in the rain takes the clouds' light: atmosphere.js has
+ * set the rain's weaker sun in the fog before the track is built.
  *
  * @param {import('./circuits.js').CircuitStyle} circuit
- * @returns {string}
+ * @param {import('./circuits.js').CircuitLook} look
+ * @param {{lowPower?: boolean, quality?: object|null, visualsV2?: boolean}} options
+ * @returns {{light: (turn: number) => number, mistLight: (turn: number) => number}}
  */
-function inferType(circuit) {
-    if ((circuit.terrain?.amplitude ?? 0) > BACKDROP_DEFAULTS.mountainAmplitude) {
-        return 'mountains';
-    }
-    if (circuit.streetWalls) {
-        return 'skyline';
-    }
-    const base = circuit.terrain?.base ?? 0x24402a;
-    const r = (base >> 16) & 0xff;
-    const b = base & 0xff;
-    if (r > 0x95 && r > b + 0x30) {
-        return 'dunes';
-    }
-    if (circuit.trees === 'deciduous' || circuit.trees === 'conifer' || circuit.trees === 'mixed') {
-        return 'treeline';
-    }
+function dayLight(circuit, look, options) {
+    const lowPower = options.lowPower === true;
+    const rescue = surfaceTierFor({ lowPower, quality: options.quality ?? null }) === 'R';
+    const overcast = look.preset === 'overcast';
+    const clouds = overcast || FOG_UNIFORMS.uFogParams.value.w < look.fog.sunScatter * 0.5;
+    const sun = THREE.MathUtils.degToRad(circuit.atmosphere.sunAzimuth);
+    const by = ([away, towards]) => (turn) => away + (towards - away) * (0.5 + 0.5 * Math.cos(turn - sun)) ** 3;
+    const sky = rescue ? 'clear' : clouds ? 'clouds' : lowPower ? 'phone' : 'clear';
+    const low = rescue || !lowPower ? sky : overcast && options.visualsV2 ? 'dome' : 'phone';
 
-    return 'none';
+    return { light: by(LIGHT[sky]), mistLight: by(MIST_LIGHT[low]) };
 }
 
 /**
- * @param {string} type
- * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {boolean} night
- * @returns {number}
- */
-function defaultColour(type, circuit, night) {
-    const base = circuit.terrain?.base ?? 0x24402a;
-    switch (type) {
-        case 'mountains':
-            return night ? 0x0b1018 : darken(base, 0.55);
-        case 'treeline':
-            return night ? 0x080c10 : darken(circuit.foliage ?? 0x2f5233, 0.6);
-        case 'skyline':
-            return night ? 0x0d1119 : 0x5c6878;
-        case 'dunes':
-            return night ? 0x161410 : lighten(base, 0.12);
-        case 'sea':
-            return night ? 0x0a1420 : 0x3a6d8c;
-        default:
-            return base;
-    }
-}
-
-/**
- * @param {number} hex
- * @param {number} k
- * @returns {number}
- */
-function darken(hex, k) {
-    return new THREE.Color(hex).multiplyScalar(k).getHex();
-}
-
-/**
- * @param {number} hex
- * @param {number} k
- * @returns {number}
- */
-function lighten(hex, k) {
-    return new THREE.Color(hex).lerp(new THREE.Color(0xffffff), k).getHex();
-}
-
-/**
- * Същата формула като terrain.groundLevel / mesh.buildGround: под най-ниската
- * точка на трасето, спуснатия ръб на тревата и падините на релефа
- * (амплитуда × look.terrain.relief).
+ * The middle of the lap's bounding box, and how far the lap reaches from it.
  *
  * @param {import('./track.js').Track} track
- * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {number} relief
- * @returns {number}
+ * @returns {{x: number, z: number, reach: number}}
  */
-function groundLevelOf(track, circuit, relief) {
-    let minY = Infinity;
-    for (let i = 0; i < track.count; i++) {
-        minY = Math.min(minY, track.ys[i]);
-    }
+function lapMiddle({ xs, zs }) {
+    const middle = (values) => (Math.min(...values) + Math.max(...values)) / 2;
+    const x = middle(xs);
+    const z = middle(zs);
 
-    return (
-        minY -
-        GROUND.runoffWidth * GROUND.runoffDrop -
-        GROUND.sink -
-        (circuit.terrain?.amplitude ?? 0) * relief * GROUND.reliefShare
-    );
+    return { x, z, reach: Math.max(...xs.map((value, i) => Math.hypot(value - x, zs[i] - z))) };
 }
 
-// ── Рамка: заоблен правоъгълник около трасето ────────────────────────────
+// ── Layers ───────────────────────────────────────────────────────────────
 
 /**
- * @typedef {object} BoundsFrame
- * @property {number} cx
- * @property {number} cz
- * @property {number} hx  Полуширина на bbox-а на трасето
- * @property {number} hz
- */
-
-/**
- * @param {import('./track.js').Track} track
- * @returns {BoundsFrame}
- */
-function boundsFrame(track) {
-    const { xs, zs, count } = track;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (let i = 0; i < count; i++) {
-        minX = Math.min(minX, xs[i]);
-        maxX = Math.max(maxX, xs[i]);
-        minZ = Math.min(minZ, zs[i]);
-        maxZ = Math.max(maxZ, zs[i]);
-    }
-
-    return { cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, hx: (maxX - minX) / 2, hz: (maxZ - minZ) / 2 };
-}
-
-/**
- * Обиколка на bbox-а, отместен навън с `offset` (ъглите са дъги с този
- * радиус). Връща дължината и функция s(метри) → точка.
+ * Three rows of ridges, taller with the distance: two octaves of ridged noise
+ * under a slow one that leaves valleys. The near hills are green to the top,
+ * the higher ones behind run from green to rock.
  *
- * @param {BoundsFrame} frame
- * @param {number} offset
- * @returns {{length: number, at: (s: number, out: {x: number, z: number}) => {x: number, z: number}}}
+ * @param {Ring} ring
+ * @param {{colour: number, crest?: number, height: number, distance: number}} layer
  */
-function perimeter(frame, offset) {
-    const { cx, cz, hx, hz } = frame;
-    const arc = (Math.PI / 2) * offset;
-    // Ред: долен ръб → дъга → десен ръб → дъга → горен ръб → дъга → ляв ръб → дъга.
-    const segments = [2 * hx, arc, 2 * hz, arc, 2 * hx, arc, 2 * hz, arc];
-    const length = segments.reduce((sum, l) => sum + l, 0);
+function mountains(ring, layer) {
+    ['near', 'middle', 'far'].forEach((at, k) => {
+        const seed = ring.seed + k * 1000;
+        const cells = Math.round(RADII[at] / 140);
+        const scale = metresUp(layer, at) * [0.55, 0.8, 1.2][k];
+        const columns = around(RADII[at], 40, (t) => {
+            const ridge = 1 - Math.abs(2 * wave(t, cells, seed) - 1);
+            const detail = 1 - Math.abs(2 * wave(t, cells * 3, seed + 100) - 1);
+            const valley = 0.55 + 0.45 * wave(t, 6, seed + 200);
 
-    return {
-        length,
-        at(s, out) {
-            let u = ((s % length) + length) % length;
-            let k = 0;
-            while (k < 7 && u > segments[k]) {
-                u -= segments[k];
-                k++;
-            }
-            const t = segments[k] > 0 ? u / segments[k] : 0;
-            switch (k) {
-                case 0:
-                    out.x = cx - hx + 2 * hx * t;
-                    out.z = cz - hz - offset;
-                    break;
-                case 1:
-                    out.x = cx + hx + Math.sin((Math.PI / 2) * t) * offset;
-                    out.z = cz - hz - Math.cos((Math.PI / 2) * t) * offset;
-                    break;
-                case 2:
-                    out.x = cx + hx + offset;
-                    out.z = cz - hz + 2 * hz * t;
-                    break;
-                case 3:
-                    out.x = cx + hx + Math.cos((Math.PI / 2) * t) * offset;
-                    out.z = cz + hz + Math.sin((Math.PI / 2) * t) * offset;
-                    break;
-                case 4:
-                    out.x = cx + hx - 2 * hx * t;
-                    out.z = cz + hz + offset;
-                    break;
-                case 5:
-                    out.x = cx - hx - Math.sin((Math.PI / 2) * t) * offset;
-                    out.z = cz + hz + Math.cos((Math.PI / 2) * t) * offset;
-                    break;
-                case 6:
-                    out.x = cx - hx - offset;
-                    out.z = cz + hz - 2 * hz * t;
-                    break;
-                default:
-                    out.x = cx - hx - Math.cos((Math.PI / 2) * t) * offset;
-                    out.z = cz - hz - Math.sin((Math.PI / 2) * t) * offset;
-                    break;
-            }
-
-            return out;
-        },
-    };
+            // The constant share keeps one chain of hills all round: without it lone peaks stood on the plain.
+            return (scale * (0.3 + ridge * 0.5 + detail * 0.2) * valley + ring.lift) * land(layer, t * 2 * Math.PI);
+        });
+        const green = tone(layer.colour, HAZE[at]);
+        ring.add(`ridge-${k}`, strip(ring, RADII[at], columns, [
+            ...foot(ring, k === 0 ? [[0, MIST, -MIST_FOOT, FULL], [0.25, green]] : [[0, green, -FOOT], [0.5, green]]),
+            [1, k === 0 ? green : tone(layer.crest ?? layer.colour, HAZE[at])],
+        ]));
+    });
 }
 
-// ── Ленти ────────────────────────────────────────────────────────────────
+/**
+ * Woods to the horizon: a line of crowns, and soft hills with crowns behind.
+ *
+ * @param {Ring} ring
+ * @param {{colour: number, height: number, distance: number}} layer
+ */
+function treeline(ring, layer) {
+    woods(ring, { colour: layer.colour, height: 16 });
+    const seed = ring.seed + 1000;
+    const scale = metresUp(layer, 'far');
+    ring.add('treeline', upright(ring, 'far', layer.colour, around(RADII.far, 14, (t, i) =>
+        scale * (wave(t, 16, seed) * 0.7 + wave(t, 37, seed + 100) * 0.3) + ring.lift + crown(i, seed + 200) * 14)));
+}
 
 /**
- * Затворена лента: за всяка колона долен и горен връх; цветовете са по
- * колона (bottom/top). Индексирана, затворена през последната → първата.
+ * One line of crowns in front, over flat land: it covers the pale line where
+ * the ground ends in the fog. A mist does that by itself and would swallow it.
  *
- * @param {Array<{x: number, z: number, h: number}>} columns  Позиция и височина над земята
- * @param {number} groundLevel
- * @param {THREE.Color} bottom
- * @param {THREE.Color} top
- * @param {number} uvScale  Метри на едно повторение на текстурата по u/v (0 = без uv)
- * @returns {THREE.BufferGeometry}
+ * @param {Ring} ring
+ * @param {{height: number, colour?: number}} layer
  */
-function stripGeometry(columns, groundLevel, bottom, top, uvScale) {
-    const n = columns.length;
-    const positions = new Float32Array(n * 2 * 3);
-    const colors = new Float32Array(n * 2 * 3);
-    const uvs = uvScale > 0 ? new Float32Array(n * 2 * 2) : null;
-    const indices = new Uint32Array(n * 6);
-    let along = 0;
+function woods(ring, { height, colour = ring.foliage }) {
+    if (ring.mist > 0) {
+        return;
+    }
+    ring.add('woods', upright(ring, 'front', colour, around(RADII.front, 9, (t, i) => ring.lift + height * crown(i, ring.seed))));
+}
 
-    for (let c = 0; c < n; c++) {
-        const col = columns[c];
-        const base = c * 6;
-        positions[base] = col.x;
-        positions[base + 1] = groundLevel - BOTTOM_DROP;
-        positions[base + 2] = col.z;
-        positions[base + 3] = col.x;
-        positions[base + 4] = groundLevel + col.h;
-        positions[base + 5] = col.z;
-
-        colors[base] = bottom.r;
-        colors[base + 1] = bottom.g;
-        colors[base + 2] = bottom.b;
-        colors[base + 3] = top.r;
-        colors[base + 4] = top.g;
-        colors[base + 5] = top.b;
-
-        if (uvs) {
-            if (c > 0) {
-                along += Math.hypot(col.x - columns[c - 1].x, col.z - columns[c - 1].z);
-            }
-            uvs[c * 4] = along / uvScale;
-            uvs[c * 4 + 1] = -BOTTOM_DROP / uvScale;
-            uvs[c * 4 + 2] = along / uvScale;
-            uvs[c * 4 + 3] = col.h / uvScale;
+/**
+ * A city: lots of 18–40 m with flat roofs, high and low quarters by a slow
+ * noise, and towers where the quarters are high (equal chances all round read
+ * as a comb of needles). Two layers, a low one in front; one alone for a town
+ * in an arc. It ends where the sea shows (`gap`). At night the lit windows are
+ * additive layers on the same geometries.
+ *
+ * @param {Ring} ring
+ * @param {{colour: number, height: number, distance: number, arc?: number[], gap?: number[]}} layer
+ */
+function skyline(ring, layer) {
+    const facades = (layer.arc ? [['far', 1]] : [['near', 0.45], ['far', 1]]).map(([at, low]) => {
+        const seed = ring.seed + low * 5000;
+        const columns = [];
+        for (let turn = 0, lot = 0; turn < 2 * Math.PI; lot++) {
+            const [size, roll] = [hash(seed + lot), hash(seed + lot + 2000)];
+            const quarter = wave(turn / (2 * Math.PI), 14, seed + 4000);
+            const tower = hash(seed + lot + 3000) < quarter * quarter * 0.14;
+            const end = turn + (tower ? 24 + size * 8 : 18 + size * 22) / RADII[at];
+            const own = (tower ? 1.1 + roll * 0.65 : (0.25 + roll * roll * 0.55) * (0.5 + quarter)) * metresUp(layer, at) * low;
+            // Towards the sea by the middle of the lot: its roof stays flat.
+            const height = (own + ring.lift) * land(layer, (turn + end) / 2);
+            // The last lot takes what is left of the turn, so no needle stands there.
+            const last = end > 2 * Math.PI - 18 / RADII[at];
+            columns.push({ turn, height }, { turn: (last ? 2 * Math.PI : end) - 1e-5, height });
+            turn = last ? 2 * Math.PI : end;
         }
 
-        const next = (c + 1) % n;
-        const a = c * 2;
-        const b = next * 2;
-        const t = c * 6;
-        indices[t] = a;
-        indices[t + 1] = b;
-        indices[t + 2] = a + 1;
-        indices[t + 3] = b;
-        indices[t + 4] = b + 1;
-        indices[t + 5] = a + 1;
+        return ring.add(`skyline-${at}`, upright(ring, at, layer.colour, columns, layer.arc));
+    });
+    if (!ring.lit) {
+        return;
     }
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    if (uvs) {
-        geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    const windows = makeWindowTexture(ring.seed, ring.soft);
+    for (const facade of windows === null ? [] : facades) {
+        const material = new THREE.MeshBasicMaterial({
+            map: windows,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            // Additive: one pass gives the same sum as three's
+            // back-then-front split, which bumped material.version
+            // twice a draw (a program re-selection per pass).
+            forceSinglePass: true,
+            fog: false,
+            // > 1: the desktop's bloom picks the windows up.
+            color: new THREE.Color(1.5, 1.1, 0.6),
+        });
+        const lit = new THREE.Mesh(facade.geometry, material);
+        ring.add('windows', lit);
     }
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeBoundingSphere();
-
-    return geometry;
 }
 
 /**
- * Цветове на слой k: долу — цветът, смесен към мъглата (въздушна
- * перспектива, повече за далечните); горе — по-светъл за ридове/дюни
- * (небето се отразява по билата), по-тъмен за скайлайн (основата на
- * далечен град е в най-плътната мъгла, върховете стърчат над нея; светли
- * върхове четат като бели игли).
+ * Two rows of low, smooth dunes, lower where the sea shows (`gap`).
  *
- * @param {object} look
- * @param {number} k
- * @param {number} [topLift=0.06] Относителна промяна на яркостта на горния ръб
- * @returns {{bottom: THREE.Color, top: THREE.Color}}
+ * @param {Ring} ring
+ * @param {{colour: number, height: number, distance: number, gap?: number[]}} layer
  */
-function layerColours(look, k, topLift = 0.06) {
-    const mix = BACKDROP_DEFAULTS.fogMix[Math.min(k, 2)];
-    const bottom = look.colour.clone().lerp(look.fog, mix);
-    const top = bottom.clone().lerp(look.fog, Math.max(0, topLift) * 2).multiplyScalar(1 + topLift);
+function dunes(ring, layer) {
+    ['near', 'far'].forEach((at, k) => {
+        const seed = ring.seed + k * 1000;
+        const cells = Math.round(RADII[at] / 64);
+        const scale = metresUp(layer, at) * [0.7, 1][k];
+        ring.add(`dunes-${k}`, upright(ring, at, layer.colour, around(RADII[at], 30, (t) => {
+            const soft = wave(t, cells, seed) * 0.65 + wave(t, cells * 2, seed + 100) * 0.35;
 
-    return { bottom, top };
+            return (scale * soft * soft + ring.lift) * land(layer, t * 2 * Math.PI) + 4;
+        })));
+    });
 }
 
 /**
- * @param {THREE.BufferGeometry} geometry
- * @param {boolean} fog
- * @param {string} name
- * @param {THREE.Material[]} disposables
+ * A thin level line of sea where the land leaves it free.
+ *
+ * @param {Ring} ring
+ * @param {{colour: number, height: number}} layer
+ */
+function sea(ring, { colour, height }) {
+    ring.add('sea', upright(ring, 'middle', colour, around(RADII.middle, 60, () => height), ring.gap));
+}
+
+/**
+ * The glow of a floodlit night low over the land, in front of the sky and
+ * behind the ring.
+ *
+ * @param {Ring} ring
+ * @param {{colour: number, arc?: number[]}} glow
+ * @param {THREE.Material} material  Its own: the glow does not take the horizon's tint
  * @returns {THREE.Mesh}
  */
-function layerMesh(geometry, fog, name, disposables) {
-    const material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog });
-    disposables.push(geometry, material);
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = name;
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    mesh.frustumCulled = true;
+function nightGlow(ring, { colour, arc }, material) {
+    const sky = { ground: 0, base: ring.sky, light: (turn) => (arc ? 0.35 + 0.65 * within(arc, turn) : 1), lit: false, material };
+    // Authored for the blue black sky; the Preetham one is as bright as half of it already.
+    const level = ring.sky === NIGHT_SKY ? 1 : 0.4;
+    const rows = GLOW_ROWS.map(([slope, share]) => [slope, new THREE.Color(colour).multiplyScalar(share * level)]);
 
-    return mesh;
+    return ring.add('glow', strip(sky, RADII.glow, around(RADII.glow, 200, () => RADII.glow), rows));
+}
+
+// ── Geometry ─────────────────────────────────────────────────────────────
+
+/**
+ * A layer's height in metres on its radius: circuits.js gives it as metres at
+ * a distance, seen from the edge of the old ring round the lap, which stood
+ * about 600 m farther from the car.
+ *
+ * @param {{height: number, distance: number}} layer
+ * @param {'near'|'middle'|'far'} at
+ * @returns {number}
+ */
+function metresUp({ height, distance }, at) {
+    return (height * RADII[at]) / (distance + 600);
 }
 
 /**
- * Колони по обиколката със стъпка ~step m и височина от профила.
- *
- * @param {BoundsFrame} frame
- * @param {number} offset
- * @param {number} step
- * @param {(s: number, length: number, i: number) => number} heightAt
- * @returns {Array<{x: number, z: number, h: number}>}
+ * @typedef {{turn: number, height: number}} Column  Azimuth (radians, 0 = +z, as sunAzimuth) and metres over the ground
  */
-function sampleColumns(frame, offset, step, heightAt) {
-    const ring = perimeter(frame, offset);
-    const n = Math.min(2048, Math.max(96, Math.round(ring.length / step)));
-    const columns = [];
-    const point = { x: 0, z: 0 };
-    for (let i = 0; i < n; i++) {
-        const s = (i / n) * ring.length;
-        ring.at(s, point);
-        columns.push({ x: point.x, z: point.z, h: heightAt(s, ring.length, i) });
+
+/**
+ * @param {number} radius
+ * @param {number} step  Metres between two columns
+ * @param {(t: number, i: number) => number} heightAt  t: the share of the turn, 0..1
+ * @returns {Column[]}
+ */
+function around(radius, step, heightAt) {
+    const count = Math.round((2 * Math.PI * radius) / step);
+
+    return Array.from({ length: count }, (_, i) => ({ turn: (i / count) * 2 * Math.PI, height: heightAt(i / count, i) }));
+}
+
+/**
+ * A layer in one colour, darker at the top, where the haze is thinner.
+ *
+ * @param {Ring} ring
+ * @param {'front'|'near'|'middle'|'far'} at
+ * @param {number} colour
+ * @param {Column[]} columns
+ * @param {number[]} [arc]  Only here; elsewhere it stays under the ground
+ * @returns {THREE.Mesh}
+ */
+function upright(ring, at, colour, columns, arc) {
+    const shown = arc ? columns.map(({ turn, height }) => ({ turn, height: height * within(arc, turn) })) : columns;
+    const own = tone(colour, HAZE[at]);
+
+    return strip(ring, RADII[at], shown, [
+        ...foot(ring, [at === 'front' ? [0, MIST, -MIST_FOOT, FULL] : [0, own, -FOOT]]),
+        [1, own.clone().multiplyScalar(0.92)],
+    ]);
+}
+
+/**
+ * The rows under a layer's top. In a mist they are the fog's own colour at the
+ * ground and the low sky's brightness at its upper line: what the fog has taken
+ * before the ring is that pale, up to the tops of its trees. Under a hill that
+ * goes on above, no sky borders the line, and it may be half way to the fog.
+ *
+ * @param {Ring} ring
+ * @param {Row[]} rows  Without a mist
+ * @returns {Row[]}
+ */
+function foot({ mist, mistLight }, rows) {
+    const line = (turn, rise) => THREE.MathUtils.lerp(mistLight(turn), 1, rise / 2);
+
+    return mist > 0 ? [[0, MIST, -FOOT, FULL], [0, MIST, mist, line]] : rows;
+}
+
+/**
+ * @typedef {[number, THREE.Color, number?, ((turn: number, rise: number) => number)?]} Row  Share of the column's height;
+ *          colour; metres added, never over the column's top; its own brightness by azimuth and by how far the column
+ *          rises out of the mist (0..1), the ring's `light` if none is given
+ */
+
+/**
+ * A closed strip of upright quads round the ring, its faces looking inwards.
+ *
+ * @param {Pick<Ring, 'ground'|'base'|'light'|'lit'|'material'> & Partial<Pick<Ring, 'mist'|'mistLight'>>} ring
+ * @param {number} radius
+ * @param {Column[]} columns
+ * @param {Row[]} rows  From the foot up
+ * @returns {THREE.Mesh}
+ */
+function strip({ ground, base, light, mist = 0, mistLight, lit, material }, radius, columns, rows) {
+    const position = [];
+    const color = [];
+    const uv = [];
+    const index = [];
+    columns.forEach(({ turn, height }, c) => {
+        const next = ((c + 1) % columns.length) * rows.length;
+        const rise = mist > 0 ? THREE.MathUtils.smoothstep(height, mist, mist + MIST_RISE) : 1;
+        rows.forEach(([share, tint, lift = 0, shine], r) => {
+            const k = shine ? shine(turn, rise) : light(turn) * rise;
+            const pale = !shine && rise < 1 ? mistLight(turn) * (1 - rise) : 0;
+            const y = Math.min(height, height * share + lift);
+            position.push(Math.sin(turn) * radius, ground + y, Math.cos(turn) * radius);
+            color.push(base.r + pale + tint.r * k, base.g + pale + tint.g * k, base.b + pale + tint.b * k);
+            uv.push((turn * radius) / WINDOW_REPEAT, y / WINDOW_REPEAT);
+            if (r > 0) {
+                const v = c * rows.length + r;
+                index.push(v - 1, v, next + r - 1, next + r - 1, v, next + r);
+            }
+        });
+    });
+
+    const geometry = new THREE.BufferGeometry()
+        .setAttribute('position', new THREE.Float32BufferAttribute(position, 3))
+        .setAttribute('color', new THREE.Float32BufferAttribute(color, 3))
+        .setIndex(index);
+    if (lit) {
+        geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     }
 
-    return columns;
+    return new THREE.Mesh(geometry, material);
 }
 
 /**
- * Периодичен 1D value noise по обиколката: L клетки на цикъл, така че краят
- * се затваря без шев.
+ * @param {number} colour  sRGB, as a share of the horizon's brightness (white: as bright as the horizon)
+ * @param {number} haze
+ * @returns {THREE.Color}
+ */
+function tone(colour, haze) {
+    return new THREE.Color(colour).lerp(AIR, haze);
+}
+
+/**
+ * 1 inside an arc, falling to 0 over its outer part.
  *
- * @param {number} u  Позиция в клетки
+ * @param {number[]} arc  [azimuth, half width] in degrees, 0 south, 90 east, 180 north
+ * @param {number} turn  Radians
+ * @returns {number}
+ */
+function within([azimuth, half], turn) {
+    const off = Math.abs(((THREE.MathUtils.radToDeg(turn) - azimuth + 540) % 360) - 180);
+
+    return 1 - THREE.MathUtils.smoothstep(off, half * 0.5, half);
+}
+
+/**
+ * The share of a layer's height that stands beside open water: none in the middle of its `gap`.
+ *
+ * @param {{gap?: number[]}} layer
+ * @param {number} turn  Radians
+ * @returns {number}
+ */
+function land({ gap }, turn) {
+    return gap ? 1 - within(gap, turn) : 1;
+}
+
+// ── Noise ────────────────────────────────────────────────────────────────
+
+/**
+ * @param {number} seed
+ * @returns {number} [0, 1), the same in every browser
+ */
+function hash(seed) {
+    return mulberry32(seed)();
+}
+
+/**
+ * Smooth noise round the ring: `cells` values, the last next to the first, so it closes without a seam.
+ *
+ * @param {number} t  0..1
  * @param {number} cells
  * @param {number} seed
  * @returns {number} [0, 1]
  */
-function loopNoise(u, cells, seed) {
-    const i0 = Math.floor(u);
-    const f = u - i0;
-    const t = f * f * (3 - 2 * f);
-    const a = hashNoise((((i0 % cells) + cells) % cells) * 91.7 + seed);
-    const b = hashNoise(((((i0 + 1) % cells) + cells) % cells) * 91.7 + seed);
+function wave(t, cells, seed) {
+    const u = t * cells;
+    const cell = Math.floor(u);
+    const f = u - cell;
+    const from = hash(seed + (cell % cells));
 
-    return a + (b - a) * t;
+    return from + (hash(seed + ((cell + 1) % cells)) - from) * f * f * (3 - 2 * f);
 }
 
-// ── Типове ───────────────────────────────────────────────────────────────
-
 /**
- * Три реда ридове: ridged noise (1 − |2n − 1|) с две октави, амплитудата
- * расте навън, широка модулация оставя долини.
+ * A crown's height, about 1, every second one a little taller.
+ *
+ * @param {number} i
+ * @param {number} seed
+ * @returns {number}
  */
-function mountains(frame, look, disposables) {
-    const meshes = [];
-    const ratios = BACKDROP_DEFAULTS.layerRatios;
-    const scale = [0.55, 0.8, 1.2];
-
-    for (let k = 0; k < 3; k++) {
-        const offset = look.distance * ratios[k];
-        const columns = sampleColumns(frame, offset, 40, (s, length) => {
-            const cells = Math.max(8, Math.round(length / 900));
-            const u = (s / length) * cells;
-            const ridge = 1 - Math.abs(2 * loopNoise(u, cells, look.seed + k * 17) - 1);
-            const detail = 1 - Math.abs(2 * loopNoise(u * 3, cells * 3, look.seed + k * 29) - 1);
-            const valley = 0.55 + 0.45 * loopNoise(u * 0.5, Math.max(4, cells / 2), look.seed + k * 41);
-            return look.height * scale[k] * (ridge * 0.7 + detail * 0.3) * valley + 6;
-        });
-        const { bottom, top } = layerColours(look, k);
-        meshes.push(layerMesh(stripGeometry(columns, look.groundLevel, bottom, top, 0), k < 2, `backdrop-ridge-${k}`, disposables));
-    }
-
-    return meshes;
+function crown(i, seed) {
+    return (0.85 + hash(seed + i) * 0.3) * (1 + (i % 2) * 0.08);
 }
 
 /**
- * Гора до хоризонта: назъбена линия от корони (10-14 m ± 15 %) отпред и
- * меки хълмове с назъбен връх отзад.
- */
-function treeline(frame, look, disposables) {
-    const ratios = BACKDROP_DEFAULTS.layerRatios;
-    const crown = (i, seed) => 12 * (0.85 + hashNoise(i * 3.3 + seed) * 0.3) * (1 + (i % 2) * 0.08);
-
-    const near = sampleColumns(frame, look.distance * ratios[0], 7, (s, length, i) => crown(i, look.seed));
-    const far = sampleColumns(frame, look.distance * ratios[2], 9, (s, length, i) => {
-        const cells = Math.max(8, Math.round(length / 700));
-        const u = (s / length) * cells;
-        const hill = loopNoise(u, cells, look.seed + 5) * 0.7 + loopNoise(u * 2.3, cells * 2, look.seed + 9) * 0.3;
-        return look.height * hill + crown(i, look.seed + 7) * 0.6;
-    });
-
-    const c0 = layerColours(look, 0, 0.03);
-    const c2 = layerColours(look, 2, 0.03);
-
-    return [
-        layerMesh(stripGeometry(near, look.groundLevel, c0.bottom, c0.top, 0), true, 'backdrop-treeline-0', disposables),
-        layerMesh(stripGeometry(far, look.groundLevel, c2.bottom, c2.top, 0), false, 'backdrop-treeline-1', disposables),
-    ];
-}
-
-/**
- * Град: лотове по 18-40 m с плоски покриви (две колони на лот, за да са
- * вертикални ръбовете). Височината следва бавен шум по обиколката (квартали
- * с високо и ниско строителство — на 1 km еднакво случайни 10 m лотове четат
- * като гребен от игли), с тежка опашка отгоре и рядка кула (1 на ~25 лота,
- * 24-32 m широка, 100-160 m). Два слоя: нисък отпред (×0.45), пълен отзад.
- * Нощем — адитивен слой със светещи прозорци (uv в метри, 4 m етаж).
- */
-function skyline(frame, look, disposables) {
-    const ratios = BACKDROP_DEFAULTS.layerRatios;
-    const meshes = [];
-    const heightScale = look.height / BACKDROP_DEFAULTS.height.skyline;
-    const layers = [
-        { k: 0, offset: look.distance * ratios[0], scale: 0.45, fog: true },
-        { k: 2, offset: look.distance * ratios[2], scale: 1.0, fog: false },
-    ];
-
-    for (const layer of layers) {
-        const ring = perimeter(frame, layer.offset);
-        const cells = Math.max(6, Math.round(ring.length / 700));
-        const columns = [];
-        const point = { x: 0, z: 0 };
-        let s = 0;
-        let lot = 0;
-        while (s < ring.length) {
-            const seed = look.seed + layer.k * 1000 + lot;
-            const tower = lot % 25 === 9;
-            const width = tower ? 24 + hashNoise(seed * 1.3) * 8 : 18 + hashNoise(seed * 1.9) * 22;
-            const end = Math.min(ring.length, s + width);
-            // Квартал: 0.5-1.5 × базата по бавен шум; отгоре тежка опашка.
-            const district = 0.5 + loopNoise((s / ring.length) * cells, cells, look.seed + layer.k * 7);
-            const roll = hashNoise(seed * 2.7);
-            const raw = tower ? 100 + hashNoise(seed * 3.1) * 60 : (22 + roll * roll * 50) * district;
-            const height = raw * layer.scale * heightScale;
-            ring.at(s, point);
-            columns.push({ x: point.x, z: point.z, h: height });
-            ring.at(end - 0.01, point);
-            columns.push({ x: point.x, z: point.z, h: height });
-            s = end;
-            lot++;
-        }
-
-        const { bottom, top } = layerColours(look, layer.k, -0.08);
-        const geometry = stripGeometry(columns, look.groundLevel, bottom, top, look.night ? WINDOW_METRES * WINDOW_CELLS : 0);
-        meshes.push(layerMesh(geometry, layer.fog, `backdrop-skyline-${layer.k}`, disposables));
-
-        if (look.night) {
-            const windows = makeWindowTexture(look.seed + layer.k);
-            if (windows) {
-                const material = new THREE.MeshBasicMaterial({
-                    map: windows,
-                    transparent: true,
-                    blending: THREE.AdditiveBlending,
-                    depthWrite: false,
-                    side: THREE.DoubleSide,
-                    fog: layer.fog,
-                    // > 1: bloom-ът на десктопа подхваща прозорците.
-                    color: new THREE.Color(1.5, 1.1, 0.6),
-                });
-                disposables.push(material, windows);
-                const lit = new THREE.Mesh(geometry, material);
-                lit.name = `backdrop-windows-${layer.k}`;
-                lit.castShadow = false;
-                lit.receiveShadow = false;
-                lit.frustumCulled = true;
-                meshes.push(lit);
-            }
-        }
-    }
-
-    return meshes;
-}
-
-/**
- * Прозорци: 128² с 16×16 клетки по 4 m, ~22 % светят (2×2 px в 8 px клетка,
- * ≈1.4 % покритие). Покритието е важно: на 1 km мип нивата усредняват
- * картата до равномерно сияние и при 5 % покритие целият град светеше
- * бледо. RepeatWrapping; в Node няма canvas → null (без прозорци).
+ * Lit windows: 16 × 16 cells of 4 m, about 22 % of them lit. The coverage
+ * matters: a kilometre away the mip levels average the map, and at 5 % the
+ * whole city glowed pale. On a phone a cell is a soft blob of the same light
+ * in a 64 px map: 2 px dots shimmer there. Null without a document (Node).
  *
  * @param {number} seed
+ * @param {boolean} soft
  * @returns {THREE.CanvasTexture|null}
  */
-function makeWindowTexture(seed) {
+function makeWindowTexture(seed, soft) {
     if (typeof document === 'undefined') {
         return null;
     }
-    const size = 128;
+    const size = soft ? 64 : 128;
     const cell = size / WINDOW_CELLS;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, size, size);
-
-    for (let y = 0; y < WINDOW_CELLS; y++) {
-        for (let x = 0; x < WINDOW_CELLS; x++) {
-            const r = hashNoise((y * WINDOW_CELLS + x) * 7.3 + seed);
-            if (r > 0.22) {
-                continue;
-            }
-            const warm = hashNoise((y * WINDOW_CELLS + x) * 3.1 + seed) > 0.7;
-            ctx.fillStyle = warm ? 'rgb(255, 214, 150)' : 'rgb(220, 232, 255)';
-            ctx.fillRect(x * cell + 3, y * cell + 3, 2, 2);
+    for (let i = 0; i < WINDOW_CELLS ** 2; i++) {
+        if (hash(seed + i) > 0.13) {
+            continue;
         }
+        const x = (i % WINDOW_CELLS) * cell;
+        const y = Math.floor(i / WINDOW_CELLS) * cell;
+        ctx.fillStyle = hash(seed + i + 1000) > 0.7 ? 'rgb(255, 214, 150)' : 'rgb(220, 232, 255)';
+        if (soft) {
+            ctx.globalAlpha = 0.2;
+            ctx.fillRect(x, y, 4, 4);
+            ctx.globalAlpha = 0.35;
+        }
+        ctx.fillRect(x + (soft ? 1 : 3), y + (soft ? 1 : 3), 2, 2);
+        ctx.globalAlpha = 1;
     }
-
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.wrapS = THREE.RepeatWrapping;
     texture.wrapT = THREE.RepeatWrapping;
-    texture.magFilter = THREE.NearestFilter;
+    texture.magFilter = soft ? THREE.LinearFilter : THREE.NearestFilter;
 
     return texture;
-}
-
-/**
- * Дюни: два реда нисък гладък шум с къса дължина на вълната.
- */
-function dunes(frame, look, disposables) {
-    const ratios = BACKDROP_DEFAULTS.layerRatios;
-    const meshes = [];
-    const scale = [0.7, 1.0];
-    const layers = [0, 2];
-
-    for (let j = 0; j < 2; j++) {
-        const k = layers[j];
-        const columns = sampleColumns(frame, look.distance * ratios[k], 30, (s, length) => {
-            const cells = Math.max(12, Math.round(length / 400));
-            const u = (s / length) * cells;
-            const soft = loopNoise(u, cells, look.seed + k * 13) * 0.65 + loopNoise(u * 2, cells * 2, look.seed + k * 31) * 0.35;
-            return look.height * scale[j] * soft * soft + 4;
-        });
-        const { bottom, top } = layerColours(look, k);
-        meshes.push(layerMesh(stripGeometry(columns, look.groundLevel, bottom, top, 0), k < 2, `backdrop-dunes-${k}`, disposables));
-    }
-
-    return meshes;
-}
-
-/**
- * Море: плосък пръстен вода над нивото на земята от вътрешния радиус до
- * далеч отвъд мъглата (fog: false, цветът е смесен към мъглата), плюс нисък
- * бряг от ридове на външния радиус.
- */
-function sea(frame, look, disposables) {
-    const inner = perimeter(frame, look.distance * BACKDROP_DEFAULTS.layerRatios[0]);
-    const outer = perimeter(frame, look.distance * BACKDROP_DEFAULTS.layerRatios[0] + 3500);
-    const n = Math.min(512, Math.max(96, Math.round(inner.length / 60)));
-    const positions = new Float32Array(n * 2 * 3);
-    const colors = new Float32Array(n * 2 * 3);
-    const indices = new Uint32Array(n * 6);
-    const y = look.groundLevel + 0.3;
-    const nearColour = look.colour.clone().lerp(look.fog, 0.45);
-    const farColour = look.colour.clone().lerp(look.fog, 0.9);
-    const point = { x: 0, z: 0 };
-
-    for (let i = 0; i < n; i++) {
-        const t = i / n;
-        inner.at(t * inner.length, point);
-        positions.set([point.x, y, point.z], i * 6);
-        colors.set([nearColour.r, nearColour.g, nearColour.b], i * 6);
-        outer.at(t * outer.length, point);
-        positions.set([point.x, y, point.z], i * 6 + 3);
-        colors.set([farColour.r, farColour.g, farColour.b], i * 6 + 3);
-
-        const next = (i + 1) % n;
-        indices.set([i * 2, i * 2 + 1, next * 2, next * 2, i * 2 + 1, next * 2 + 1], i * 6);
-    }
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeBoundingSphere();
-    const water = layerMesh(geometry, false, 'backdrop-sea', disposables);
-
-    // Далечен бряг: половин височина планини, само външният слой.
-    const coast = sampleColumns(frame, look.distance, 40, (s, length) => {
-        const cells = Math.max(8, Math.round(length / 900));
-        const u = (s / length) * cells;
-        const ridge = 1 - Math.abs(2 * loopNoise(u, cells, look.seed + 3) - 1);
-        return look.height * ridge * (0.5 + 0.5 * loopNoise(u * 0.5, Math.max(4, cells / 2), look.seed + 11)) + 3;
-    });
-    const coastLook = { ...look, colour: new THREE.Color(look.night ? 0x0b1018 : 0x2f3a30) };
-    const { bottom, top } = layerColours(coastLook, 2);
-
-    return [water, layerMesh(stripGeometry(coast, look.groundLevel, bottom, top, 0), false, 'backdrop-coast', disposables)];
-}
-
-// ── Помощни ──────────────────────────────────────────────────────────────
-
-/**
- * Детерминиран шум в [0,1) от число (същият като в mesh.js/decor.js).
- *
- * @param {number} n
- * @returns {number}
- */
-function hashNoise(n) {
-    const x = Math.sin(n * 12.9898) * 43758.5453;
-
-    return x - Math.floor(x);
-}
-
-/**
- * FNV-1a хеш на низ → seed.
- *
- * @param {string} value
- * @returns {number}
- */
-function hashString(value) {
-    let hash = 2166136261;
-
-    for (let i = 0; i < value.length; i++) {
-        hash ^= value.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-    }
-
-    return (hash >>> 0) % 100000;
 }

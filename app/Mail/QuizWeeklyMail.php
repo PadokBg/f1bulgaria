@@ -22,7 +22,7 @@ class QuizWeeklyMail extends Mailable
 
     /**
      * @param  int  $week  ISO номерът на седмицата
-     * @param  array{title:string, text:string, url:string}|null  $spotlight  функцията на седмицата
+     * @param  array{title:string, text:string, url:string, cta?:string}|null  $spotlight  функцията на седмицата
      * @param  string|null  $unsubscribeToken  токен за отписване (само за бюлетинни абонати)
      * @param  string|null  $userUnsubscribeUrl  signed линк за спиране на имейлите (само за потребители с акаунт)
      */

@@ -20,6 +20,15 @@ return [
     // сметка при модел, който упорито не може да произведе нещо ново.
     'generate_max_rounds' => 4,
 
+    // ISO седмици (софийско време), в които „Знаеш ли, че…" в понеделнишкото
+    // писмо е закачено за играта вместо поредната функция от ротацията.
+    // Задава се на сървъра след деплоя на играта: QUIZ_GAME_SPOTLIGHT_WEEKS=
+    // с двете ISO седмици след деплоя (напр. 2026-W47,2026-W48), после
+    // `config:cache`. Празно = без закачане.
+    // The fallback stays empty on purpose: weeks hard-coded here go stale
+    // before the deploy that ships them (W40–W41 did).
+    'game_spotlight_weeks' => env('QUIZ_GAME_SPOTLIGHT_WEEKS', ''),
+
     'generator_system_prompt' => <<<'PROMPT'
 Ти пишеш въпроси за куиз за български сайт за Формула 1. Правила, които не нарушаваш:
 

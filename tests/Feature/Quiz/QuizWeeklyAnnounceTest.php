@@ -97,7 +97,7 @@ it('абонатът без акаунт получава покана за ре
     Mail::assertSent(QuizWeeklyMail::class, function (QuizWeeklyMail $mail) {
         $html = $mail->render();
 
-        return str_contains($html, 'Регистрирай се и играй')
+        return str_contains($html, 'Регистрирай се и събирай точки')
             && str_contains($html, 'Отпиши се');
     });
 });

@@ -32,4 +32,23 @@ class GameLapRecordFactory extends Factory
             'sim_version' => (int) config('game.sim_version', 3),
         ];
     }
+
+    /** A lap the replay reproduced and nobody flagged. */
+    public function verified(): static
+    {
+        return $this->state(fn (): array => ['verify_status' => 'verified']);
+    }
+
+    /**
+     * A reproduced lap the server flagged for review (W3.8), $hoursAgo before
+     * now: 48 or more and game:review-sweep approves it.
+     */
+    public function inReview(string $reason = 'fast_bot', int $hoursAgo = 1): static
+    {
+        return $this->state(fn (): array => [
+            'verify_status' => 'review',
+            'review_reason' => $reason,
+            'flagged_at' => now()->subHours($hoursAgo),
+        ]);
+    }
 }

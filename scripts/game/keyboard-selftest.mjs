@@ -11,7 +11,8 @@ assert.equal(shouldCaptureGameKey(key({ target: { isContentEditable: true } }), 
 for (const modifier of ['ctrlKey', 'metaKey', 'altKey', 'isComposing', 'defaultPrevented']) {
     assert.equal(shouldCaptureGameKey(key({ [modifier]: true }), true), false, modifier);
 }
-for (const code of ['KeyR', 'KeyC', 'KeyM']) {
+// T (visor tear-off) and V (onboard style) are one-shot like R, C and M.
+for (const code of ['KeyR', 'KeyC', 'KeyM', 'KeyT', 'KeyV']) {
     assert.equal(shouldCaptureGameKey(key({ code, repeat: true }), true), false, `Holding ${code} must not repeat its action`);
     assert.equal(shouldCaptureGameKey(key({ code }), true), true);
 }

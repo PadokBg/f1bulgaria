@@ -23,6 +23,7 @@ it('праща новорегистрирания към следващия кр
         'email' => 'parvi@example.bg',
         'password' => 'password',
         'password_confirmation' => 'password',
+        'age_confirmed' => '1',
     ])->assertRedirect(route('races.show', $next->id, absolute: false));
 
     $this->assertAuthenticated();
@@ -48,6 +49,7 @@ it('прескача вече заключените кръгове', function (
         'email' => 'vtori@example.bg',
         'password' => 'password',
         'password_confirmation' => 'password',
+        'age_confirmed' => '1',
     ])->assertRedirect(route('races.show', $upcoming->id, absolute: false));
 });
 
@@ -59,5 +61,6 @@ it('пада към класирането, когато няма предсто
         'email' => 'treti@example.bg',
         'password' => 'password',
         'password_confirmation' => 'password',
+        'age_confirmed' => '1',
     ])->assertRedirect(route('leaderboard', absolute: false));
 });

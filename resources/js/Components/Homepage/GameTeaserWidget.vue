@@ -1,52 +1,89 @@
 <script setup>
-import { Link } from '@inertiajs/vue3';
+import { formatGameMs } from '@/utils/gameTime';
+import { Link, usePage } from '@inertiajs/vue3';
+import { computed } from 'vue';
 
-defineProps({
+// Shape: App\Services\Game\GameWeekPromo::current() (kind: 'race' | 'rotation').
+const props = defineProps({
     teaser: { type: Object, required: true },
 });
 
-const formatLap = (ms) => {
-    const minutes = Math.floor(ms / 60000);
-    const seconds = ((ms % 60000) / 1000).toFixed(3).padStart(6, '0');
-    return `${minutes}:${seconds}`;
-};
+const isGuest = computed(() => !usePage().props.auth?.user);
+const soloTop = computed(() => props.teaser.solo_top ?? []);
 
 const MEDALS = ['🥇', '🥈', '🥉'];
 </script>
 
 <template>
-    <!-- Играта: пистата на уикенда + топ 3 — „Иван е дал 1:23, аз мога
-         по-бързо" работи по-добре от всеки банер. -->
+    <!-- The weekend track, the target and the top 3: „Иван П. drove 2:51,
+         I can beat that" works better than any banner. -->
     <section class="mt-10 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
         <div class="flex flex-wrap items-center justify-between gap-4">
-            <div>
+            <div class="min-w-0">
                 <div class="text-[11px] font-bold uppercase tracking-widest text-[#ff5a55]">
-                    Игра · Пистата на уикенда
+                    {{ teaser.kind === 'rotation' ? 'Игра · Зимна купа' : 'Игра' }}
                 </div>
                 <h2 class="mt-1 font-display text-xl font-black text-white sm:text-2xl">
-                    Карай {{ teaser.name }} този уикенд
+                    {{ teaser.kind === 'rotation' ? 'Пистата на седмицата' : teaser.this_week ? 'Пистата на уикенда' : 'Следващата писта' }}: {{ teaser.name }}
                 </h2>
+                <p class="mt-1 text-sm text-zinc-400">
+                    <template v-if="teaser.kind === 'rotation'">
+                        Ф1 е в пауза, но при нас всяка седмица има нова писта.
+                    </template>
+                    <template v-if="teaser.first_time_free">
+                        Първото валидно време на {{ teaser.name }} още е свободно.
+                    </template>
+                    <template v-else>
+                        Карай в браузъра, без инсталация.
+                    </template>
+                    <template v-if="teaser.target_ms">
+                        Цел: <span class="font-mono tabular-nums text-zinc-200">{{ formatGameMs(teaser.target_ms) }}</span>.
+                    </template>
+                </p>
             </div>
             <Link
-                :href="`/game?track=${teaser.slug}`"
-                class="rounded-lg bg-[#e10600] px-4 py-2.5 text-sm font-bold uppercase tracking-wider text-white transition hover:bg-[#ff0800]"
+                :href="teaser.url"
+                class="shrink-0 rounded-lg bg-[#e10600] px-4 py-2.5 text-sm font-bold uppercase tracking-wider text-white transition hover:bg-[#ff0800]"
             >
-                Карай →
+                Карай {{ teaser.name }} →
             </Link>
         </div>
 
-        <ol v-if="teaser.top.length" class="mt-4 grid gap-2 sm:grid-cols-3">
-            <li
-                v-for="(row, i) in teaser.top"
-                :key="row.user_id"
-                class="flex items-baseline justify-between gap-3 rounded-lg bg-black/30 px-3 py-2 text-sm"
-            >
-                <span class="truncate text-zinc-300">{{ MEDALS[i] }} {{ row.name }}</span>
-                <span class="font-mono tabular-nums text-zinc-400">{{ formatLap(row.lap_ms) }}</span>
-            </li>
-        </ol>
-        <p v-else class="mt-4 text-sm text-zinc-500">
-            Още никой не е записал време тази седмица — бъди първи! 🏁
+        <template v-if="soloTop.length">
+            <div class="mt-4 text-[11px] font-semibold uppercase tracking-widest text-zinc-500">
+                {{ teaser.solo_scope === 'week' ? 'Тази седмица' : 'Най-добрите времена досега' }}
+            </div>
+            <ol class="mt-2 grid gap-2 sm:grid-cols-3">
+                <li
+                    v-for="(row, i) in soloTop"
+                    :key="row.user_id"
+                    class="flex items-baseline justify-between gap-3 rounded-lg bg-black/30 px-3 py-2 text-sm"
+                >
+                    <span class="truncate text-zinc-300">{{ MEDALS[i] }} {{ row.name }}</span>
+                    <span class="font-mono tabular-nums text-zinc-400">{{ formatGameMs(row.lap_ms) }}</span>
+                </li>
+            </ol>
+        </template>
+
+        <!-- A separate line, never inside the top 3: a race is a total from
+             the grid and cannot be compared with a single lap. Races are
+             ranked per level and format; the server picks the hardest board
+             with a race and names it (`board_label`). The fallback only
+             covers a promo cached before W3.4 (10 minutes). -->
+        <p v-if="teaser.race_winner" class="mt-3 text-sm text-zinc-400">
+            🏁 Състезание ({{ teaser.race_winner.board_label ?? 'Шампион, 3 обиколки' }})<span v-if="!teaser.race_winner.weekly">, рекорд</span>:
+            <span class="text-zinc-200">{{ teaser.race_winner.name }}</span>
+            · <span class="font-mono tabular-nums">{{ formatGameMs(teaser.race_winner.total_ms) }}</span>
+        </p>
+
+        <!-- The guest flow already exists: the lap waits in the browser until
+             registration (usePendingGameRun) and is submitted right after. -->
+        <p v-if="teaser.first_time_free && isGuest" class="mt-3 text-sm text-zinc-500">
+            Карай като гост. Ако направиш първото време, регистрирай се и то остава твое.
+        </p>
+
+        <p v-if="teaser.desktop_hint" class="mt-3 text-xs text-zinc-500 md:hidden">
+            Най-добре на компютър.
         </p>
     </section>
 </template>

@@ -16,12 +16,16 @@
 import * as THREE from 'three';
 import { applyPatch } from './materialPatch.js';
 
-/** Цветове по подразбиране — същите като COLORS в mesh.js (без импорт: цикъл). */
+/** Цветове по подразбиране. */
 const DEFAULT_BUILDING = 0x8d8579;
 const DEFAULT_ROOF = 0x5a5852;
 
-/** Метри публика, които покрива едно повторение на текстурата (20 седалки × 0.5 m). */
-export const CROWD_METRES_PER_REPEAT = 10;
+/**
+ * Метри публика на едно повторение на текстурата (20 места × 20 реда): 0.55 m
+ * на място по реда и 0.8 m на ред нагоре по наклона (step 7 W1.4; 0.5 × 0.5 m
+ * правеше 3D фигурите великани над три нарисувани реда).
+ */
+export const CROWD_METRES_PER_REPEAT = Object.freeze({ seats: 20 * 0.55, rows: 20 * 0.8 });
 
 /** Метри фасада на едно повторение на плочката (един прозорец на етаж). */
 const FACADE_TILE_METRES = 4;
@@ -33,15 +37,52 @@ const WINDOW_MAP_METRES = 16;
 let detailMaps = null;
 
 /**
+ * An outline as the rectangle of its area and its perimeter: the true sides of a straight block, the length and the
+ * mean depth of a bent one (a stand round a corner).
+ *
+ * @param {Array<[number, number]>} ring
+ * @returns {[number, number, number]} Length and depth in metres; the area, negative for a ring that turns the other way
+ */
+export function outlineSpan(ring) {
+    let area = 0;
+    let sides = 0;
+    ring.forEach(([ax, az], j) => {
+        const [bx, bz] = ring[(j + 1) % ring.length];
+        area += (ax * bz - bx * az) / 2;
+        sides += Math.hypot(bx - ax, bz - az) / 4;
+    });
+    const root = Math.sqrt(Math.max(0, sides * sides - Math.abs(area)));
+
+    return [sides + root, sides - root, area];
+}
+
+/**
+ * How high the back row of an OSM stand lies over the ground at its middle: decor.js tells the TV director the same.
+ * It follows the stand's depth, as rows of seats climb. By its place in the file every stand had 9 to 13 m before step 7
+ * W6, so one 3 m deep stood like a tower block; that height is the most it has now.
+ *
+ * @param {Array<[number, number]>} ring
+ * @param {number} r Its place in landmarks.grandstands
+ * @returns {number} Metres
+ */
+export function standHeight(ring, r) {
+    const [, depth] = outlineSpan(ring);
+
+    return Math.min(11 * (0.85 + hashNoise(r * 7 + 1) * 0.3), Math.max(4, 2 + depth * 0.45));
+}
+
+/**
  * Текстура на публика: 20 седалки × 20 реда върху 512², със седалкова стъпка
  * и хора (елипса рамене + глава) на 85 % от местата. При repeat, изведен от
- * crowdRepeat(), един човек е ≈0.5 m — от 30 m трибуната се чете като хора,
- * не като шум (старата карта беше 4600 точки по 3 cm).
+ * crowdRepeat(), едно място е 0.55 m, а един ред 0.8 m — от 30 m трибуната се
+ * чете като хора, не като шум (старата карта беше 4600 точки по 3 cm). Главите
+ * са към горния ръб на канваса: v расте нагоре по наклона.
  *
  * @param {number|null} accent Доминиращ цвят на публиката (тифозите, оранжевата армия)
+ * @param {number} [veil] 0 to 1: people, seats and shade drawn together, about the crowd's own mean (circuits.js crowdVeil)
  * @returns {THREE.CanvasTexture}
  */
-export function makeCrowdTexture(accent = null) {
+export function makeCrowdTexture(accent = null, veil = 0) {
     const size = 512;
     const seats = 20;
     const rows = 20;
@@ -51,11 +92,16 @@ export function makeCrowdTexture(accent = null) {
     canvas.height = size;
     const ctx = canvas.getContext('2d');
 
-    const shirts = ['#a93f45', '#d8d4ca', '#416b9a', '#b89a3e', '#447a5c', '#765486', '#a8693e', '#e4e1d8', '#41464d', '#294d73', '#252b32'];
+    // A stand passed in chase streams seats past every pixel, so the crowd is a flash source (step 7 W4): the shirts'
+    // linear luminance is pulled toward the palette's mean (spread 32:1 → 8:1, hues kept), and no shirt, the circuit's
+    // accent included, is a saturated red for the meter (linear R / (R + G + B) ≥ 0.8): red ≈ 0.71, accents ≤ 0.70.
+    // Step 7 W6 C1: friends sit together, 8 seats in one shirt, and the national colour fills the front of a stand.
+    // A block is a larger patch than a seat, so its tones lie nearer to one another (2.5:1) and a fifth paler: over every
+    // window of 1 to 5 seats the crowd stays as even as W4's single seats (facades-selftest).
+    const shirts = ['#a95b5e', '#8a8883', '#4f739b', '#907c41', '#4f7c63', '#826390', '#9b6a47', '#8c8b86', '#60666d', '#436a93', '#515b65'];
     const skins = ['#f0c9aa', '#d9aa83', '#bd825d', '#925b3f', '#70442f', '#e7b995'];
     const hair = ['#1c1715', '#33251f', '#5a4332', '#8a6847', '#c2aa82', '#342f2c'];
-    const accentCss = accent === null ? null : '#' + accent.toString(16).padStart(6, '0');
-    ctx.imageSmoothingEnabled = true;
+    const accentCss = accent === null ? null : `rgb(${[16, 8, 0].map((shift) => (((accent >> shift) & 255) * 0.44 + 62) | 0)})`;
 
     for (let r = 0; r < rows; r++) {
         const y0 = r * cell;
@@ -72,7 +118,12 @@ export function makeCrowdTexture(accent = null) {
             // Извита седалка и тънка междина между местата.
             ctx.fillStyle = occupied ? '#3f4651' : '#505966';
             ctx.beginPath();
-            ctx.roundRect(x0 + cell * 0.13, y0 + cell * 0.31, cell * 0.74, cell * 0.48, cell * 0.08);
+            // Safari 15, Chrome 98 and Firefox 111 have no roundRect: square seats there.
+            if (ctx.roundRect) {
+                ctx.roundRect(x0 + cell * 0.13, y0 + cell * 0.31, cell * 0.74, cell * 0.48, cell * 0.08);
+            } else {
+                ctx.rect(x0 + cell * 0.13, y0 + cell * 0.31, cell * 0.74, cell * 0.48);
+            }
             ctx.fill();
             ctx.fillStyle = 'rgba(8, 10, 14, 0.35)';
             ctx.fillRect(x0 + cell * 0.12, y0 + cell * 0.73, cell * 0.76, cell * 0.08);
@@ -81,10 +132,13 @@ export function makeCrowdTexture(accent = null) {
                 continue;
             }
 
+            // Two rows deep and four seats wide, shifted from pair to pair; the canvas' last rows are the stand's first.
+            const pair = r >> 1;
+            const block = pair * 5 + (((s + pair * 6) % seats) >> 2);
             const shirt =
-                accentCss !== null && hashNoise(seed * 5.13) < 0.32
+                accentCss !== null && hashNoise(block * 5.13) < (pair > 6 ? 0.8 : 0.1)
                     ? accentCss
-                    : shirts[Math.floor(hashNoise(seed * 1.37) * shirts.length)];
+                    : shirts[Math.floor(hashNoise(block * 1.37) * shirts.length)];
             const skin = skins[Math.floor(hashNoise(seed * 2.71) * skins.length)];
             const hairColor = hair[Math.floor(hashNoise(seed * 9.1) * hair.length)];
             const cx = x0 + cell * 0.5 + (hashNoise(seed * 3.3) - 0.5) * cell * 0.14;
@@ -138,7 +192,6 @@ export function makeCrowdTexture(accent = null) {
             // Врат, овална глава, уши и дискретна светла страна на лицето.
             ctx.fillStyle = skin;
             ctx.fillRect(headX - cell * 0.055, headY + cell * 0.1, cell * 0.11, cell * 0.1);
-            ctx.fillStyle = skin;
             ctx.beginPath();
             ctx.ellipse(headX, headY, cell * 0.135, cell * (0.16 + hashNoise(seed * 12.1) * 0.025), lean * 0.12, 0, Math.PI * 2);
             ctx.fill();
@@ -167,6 +220,10 @@ export function makeCrowdTexture(accent = null) {
         ctx.fillStyle = 'rgba(245, 245, 240, 0.15)';
         ctx.fillRect(0, y0 + cell * 0.82, size, Math.max(1, cell * 0.035));
     }
+    if (veil > 0) {
+        ctx.fillStyle = `rgba(93, 89, 93, ${veil})`;
+        ctx.fillRect(0, 0, size, size);
+    }
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.wrapS = THREE.RepeatWrapping;
@@ -178,15 +235,15 @@ export function makeCrowdTexture(accent = null) {
 }
 
 /**
- * Повторението на текстурата на публиката за лице с дадени размери — 0.5 m
- * на човек.
+ * Повторението на текстурата на публиката за лице с дадени размери: ширина
+ * по реда (места), височина нагоре по наклона (редове).
  *
  * @param {number} widthMetres
  * @param {number} heightMetres
  * @returns {[number, number]}
  */
 export function crowdRepeat(widthMetres, heightMetres) {
-    return [widthMetres / CROWD_METRES_PER_REPEAT, heightMetres / CROWD_METRES_PER_REPEAT];
+    return [widthMetres / CROWD_METRES_PER_REPEAT.seats, heightMetres / CROWD_METRES_PER_REPEAT.rows];
 }
 
 /**
@@ -196,7 +253,8 @@ export function crowdRepeat(widthMetres, heightMetres) {
  * и нощем емисивна карта с 35 % светещи прозорци.
  *
  * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {{night?: boolean, look?: object, lowPower?: boolean}} [options]
+ * @param {{night?: boolean, look?: object, lowPower?: boolean, glass?: boolean}} [options]
+ *        glass: the street circuits' band of glass, for a long low block on any circuit (the same program)
  * @returns {THREE.MeshStandardMaterial}
  */
 export function buildingMaterial(circuit, options = {}) {
@@ -205,7 +263,9 @@ export function buildingMaterial(circuit, options = {}) {
     const night = options.night === true;
     const color = facade.colour ?? circuit.facadeColor ?? DEFAULT_BUILDING;
 
-    const map = makeFacadeTile();
+    // Baku has the band of glass too, since its fence stands on thin posts (decor.js STRUCTURE_GUARD, step 7 W6):
+    // behind the old ones the calmer wall read worse there than the punched windows did (W4), without them it does not.
+    const map = makeFacadeTile(options.glass === true || circuit.streetWalls === true, facade.veil);
     map.repeat.set(1 / FACADE_TILE_METRES, 1 / FACADE_TILE_METRES);
 
     const material = new THREE.MeshStandardMaterial({
@@ -295,9 +355,18 @@ export function makeNoiseNormalMap(options = {}) {
  * Фасадна плочка 4×4 m: мазилка с петна, прозорец 1.4×1.8 m с рамка и корниз
  * (плоча на етажа) по горния ръб.
  *
+ * Street circuits (`ribbon`) get one glass band across the whole floor instead:
+ * the camera there runs along the facade, so the band's edges slide along themselves, while a punched window's sides
+ * swept past every pixel at 4 m spacing and flashed (step 7 W4, the facades FIX, Monaco first). Their glass is
+ * lighter (0.46 of the plaster's linear luminance, was 0.07) and their stains fainter, for the camera that does cross
+ * the bands. Where whole streets of them stand over the road the bands themselves slide up and down the picture:
+ * `veil` draws plaster and glass together, about the tile's own mean.
+ *
+ * @param {boolean} [ribbon]
+ * @param {number} [veil] 0 to 1, circuits.js look.facade.veil
  * @returns {THREE.CanvasTexture}
  */
-function makeFacadeTile() {
+function makeFacadeTile(ribbon = false, veil = 0) {
     const size = 128;
     const ppm = size / FACADE_TILE_METRES;
     const canvas = document.createElement('canvas');
@@ -308,11 +377,13 @@ function makeFacadeTile() {
     // Плочката е бяла-неутрална: цветът на сградата идва от material.color.
     ctx.fillStyle = '#e8e6e0';
     ctx.fillRect(0, 0, size, size);
+    ctx.globalAlpha = ribbon ? 0.4 : 1;
     for (let i = 0; i < 260; i++) {
         const shade = hashNoise(i * 1.91);
         ctx.fillStyle = shade > 0.5 ? `rgba(255,255,255,${0.15 + shade * 0.2})` : `rgba(90,84,74,${0.08 + shade * 0.18})`;
         ctx.fillRect(hashNoise(i * 2.71) * size, hashNoise(i * 3.37) * size, 3, 2);
     }
+    ctx.globalAlpha = 1;
 
     // Корниз/етажна плоча по горния ръб.
     ctx.fillStyle = '#b8b3a8';
@@ -321,21 +392,27 @@ function makeFacadeTile() {
     ctx.fillRect(0, 3 * (ppm / 8), size, 2);
 
     // Прозорец 1.4×1.8 m, центриран, с рамка и перваз.
-    const w = 1.4 * ppm;
+    const w = ribbon ? size : 1.4 * ppm;
     const h = 1.8 * ppm;
     const x = (size - w) / 2;
     const y = size * 0.3;
     ctx.fillStyle = '#c8c4bb';
     ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
-    ctx.fillStyle = '#3a4652';
+    ctx.fillStyle = ribbon ? '#9aa4ad' : '#3a4652';
     ctx.fillRect(x, y, w, h);
     ctx.fillStyle = 'rgba(180,200,220,0.35)';
-    ctx.fillRect(x, y, w * 0.5, h * 0.5);
+    ctx.fillRect(x, y, ribbon ? w : w * 0.5, h * 0.5);
     ctx.fillStyle = '#c8c4bb';
-    ctx.fillRect(x + w / 2 - 1, y, 2, h);
+    if (!ribbon) {
+        ctx.fillRect(x + w / 2 - 1, y, 2, h);
+    }
     ctx.fillRect(x, y + h / 2 - 1, w, 2);
     ctx.fillStyle = '#9d988e';
     ctx.fillRect(x - 5, y + h + 3, w + 10, 3);
+    if (ribbon && veil > 0) {
+        ctx.fillStyle = `rgba(196, 198, 198, ${veil})`;
+        ctx.fillRect(0, 0, size, size);
+    }
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.wrapS = THREE.RepeatWrapping;

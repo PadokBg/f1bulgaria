@@ -87,3 +87,50 @@ it('конфигът съдържа технически данни за акт�
 it('връща 404 за несъществуваща писта', function () {
     $this->get('/circuits/nonexistent')->assertNotFound();
 });
+
+it('води към играта от писта, която я има в нея', function () {
+    config(['features.game' => true]);
+
+    $this->get('/circuits/monaco')
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('gameTrack.slug', 'monaco')
+            ->where('gameTrack.name', config('game-track-names-bg.monaco'))
+            // Relative and with its own src: the race page links with src=race.
+            ->where('gameTrack.url', '/game?track=monaco&src=circuit'));
+});
+
+it('не води към играта, докато тя е изключена', function () {
+    // Also the test default: phpunit.xml does not set FEATURE_GAME.
+    config(['features.game' => false]);
+
+    $this->get('/circuits/monaco')
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page->where('gameTrack', null));
+});
+
+it('не води към играта от писта, която я няма в нея', function () {
+    config(['features.game' => true]);
+    Race::factory()->create(['season_id' => $this->season->id, 'jolpica_id' => 'estoril', 'circuit' => 'Estoril']);
+
+    $this->get('/circuits/estoril')
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page->where('gameTrack', null));
+});
+
+it('крие страницата на пистата заедно с лентата, докато разделът е изключен', function () {
+    config(['features.circuits' => false, 'features.game' => true]);
+
+    $this->get('/circuits/monaco')->assertNotFound();
+});
+
+it('рисува лентата на играта с връзката от сървъра', function () {
+    $page = (string) file_get_contents(resource_path('js/Pages/Circuits/Show.vue'));
+
+    expect($page)
+        ->toContain("import GameTrackStrip from '@/Components/Races/GameTrackStrip.vue';")
+        ->toContain('gameTrack: { type: Object, default: null },')
+        ->toContain('<GameTrackStrip v-if="gameTrack" :track="gameTrack" :href="gameTrack.url"')
+        // The race page's sentence, word for word.
+        ->toContain('Карай {{ gameTrack.name }} в браузъра, без инсталация.');
+});

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Models\GameRaceRecord;
 use App\Services\Game\LeaderboardService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -23,6 +24,11 @@ class StoreGameRaceRequest extends FormRequest
      * Клиентът НЕ праща общото време: сървърът го смята от чистото време и
      * наказанията, а валидацията после го заменя с преиграното.
      *
+     * level and laps name the board (W3.4). Absent means today's race,
+     * champion · 3, exactly as an absent trace header does; the replay then
+     * has to agree with them (ValidateGameRaceJob), so a claimed board the
+     * trace did not drive is rejected.
+     *
      * @return array<string, mixed>
      */
     public function rules(): array
@@ -39,6 +45,8 @@ class StoreGameRaceRequest extends FormRequest
             'trace' => ['required', 'string', 'max:400000'],
             'sim_version' => ['required', 'integer', Rule::in([(int) config('game.sim_version', 3)])],
             'race_version' => ['required', 'integer', Rule::in([(int) config('game.race_version', 1)])],
+            'level' => ['nullable', 'string', Rule::in(array_keys((array) config('game.race.levels', [])))],
+            'laps' => ['nullable', 'integer', Rule::in(array_map('intval', (array) config('game.race.formats', [])))],
         ];
     }
 
@@ -47,19 +55,40 @@ class StoreGameRaceRequest extends FormRequest
         $validator->after(function (Validator $validator): void {
             $raceMs = $this->input('race_ms');
 
-            if (! is_numeric($raceMs)) {
+            if (! is_numeric($raceMs) || $validator->errors()->has('laps')) {
                 return;
             }
 
             // Под обиколки × дължина / максимална скорост е физически
-            // невъзможно — базова защита, пълната е преиграването.
+            // невъзможно — базова защита, пълната е преиграването. A sprint
+            // is one lap, so its floor is a third of the full race's.
             $length = $this->trackLengthMeters((string) $this->input('track'));
-            $laps = (int) config('game.race.total_laps', 3);
+            $laps = $this->laps();
 
             if ($length !== null && (int) $raceMs < (int) floor($laps * $length / self::MAX_SPEED * 1000)) {
                 $validator->errors()->add('race_ms', 'Времето е неправдоподобно бързо за тази писта.');
             }
         });
+    }
+
+    /** The board's level: the validated value, or today's race. */
+    public function level(): string
+    {
+        $level = $this->validated('level');
+
+        return is_string($level) ? $level : GameRaceRecord::DEFAULT_LEVEL;
+    }
+
+    /**
+     * The board's lap count: the posted value, or today's 3-lap race. Read
+     * with the same filter the integer rule uses, so the floor above and the
+     * stored board can never disagree with what passed validation.
+     */
+    public function laps(): int
+    {
+        $laps = filter_var($this->input('laps'), FILTER_VALIDATE_INT);
+
+        return is_int($laps) ? $laps : GameRaceRecord::DEFAULT_LAPS;
     }
 
     private function trackLengthMeters(string $slug): ?float

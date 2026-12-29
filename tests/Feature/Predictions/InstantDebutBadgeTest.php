@@ -2,12 +2,10 @@
 
 declare(strict_types=1);
 
-use App\Models\Badge;
 use App\Models\Driver;
 use App\Models\Race;
 use App\Models\Season;
 use App\Models\User;
-use App\Services\Badges\BadgeService;
 
 /**
  * „Дебют" се дава ВЕДНАГА при първата прогноза. Регресията, която пазим:
@@ -24,11 +22,7 @@ function openRaceWithDrivers(): array
     ]);
     $drivers = Driver::factory()->count(3)->create(['season_id' => $season->id]);
 
-    Badge::factory()->create([
-        'slug' => 'first-prediction',
-        'name' => BadgeService::DEFINITIONS['first-prediction']['name'],
-        'description' => BadgeService::DEFINITIONS['first-prediction']['description'],
-    ]);
+    // The „Дебют" row itself comes from the sync_badge_definitions migration.
 
     return [$race, $drivers];
 }

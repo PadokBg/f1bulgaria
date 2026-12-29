@@ -10,7 +10,7 @@
 @else
 Точките и класацията искат акаунт — прави се за минута.
 @component('mail::button', ['url' => url('/register')])
-Регистрирай се и играй
+Регистрирай се и събирай точки
 @endcomponent
 @endif
 
@@ -19,7 +19,7 @@
 
 **{{ $spotlight['title'] }}** — {{ $spotlight['text'] }}
 
-[Виж го тук]({{ $spotlight['url'] }})
+[{{ $spotlight['cta'] ?? 'Виж го тук' }}]({{ $spotlight['url'] }})
 @endif
 
 @include('mail.partials.community')

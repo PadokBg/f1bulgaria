@@ -31,7 +31,16 @@ class GameRaceRecordFactory extends Factory
             'input_trace' => '{"v":3,"rv":1,"opponents":5,"inputs":"AAAA"}',
             'sim_version' => (int) config('game.sim_version', 3),
             'race_version' => (int) config('game.race_version', 1),
+            // Today's race, the board every race had before W3.4.
+            'level' => GameRaceRecord::DEFAULT_LEVEL,
+            'laps' => GameRaceRecord::DEFAULT_LAPS,
             'verify_status' => 'verified',
         ];
+    }
+
+    /** A race on another board: board('novak', 1) is the phone's first race. */
+    public function board(string $level, int $laps): static
+    {
+        return $this->state(fn (): array => ['level' => $level, 'laps' => $laps]);
     }
 }

@@ -6,11 +6,13 @@ namespace App\Console\Commands;
 
 use App\Mail\DailyActivityMail;
 use App\Models\AuthEvent;
+use App\Models\GameLapRecord;
 use App\Models\NewsletterSend;
 use App\Models\Race;
 use App\Models\RaceDataRecap;
 use App\Models\Season;
 use App\Models\User;
+use App\Services\Game\GameFunnel;
 use App\Services\Newsletter\NewsletterAudience;
 use App\Services\Ops\QueueHealthInspector;
 use App\Services\Predictions\PredictionLockService;
@@ -78,6 +80,7 @@ class DailyActivityReportCommand extends Command
         NewsletterAudience $audience,
         PredictionLockService $locks,
         QueueHealthInspector $queue,
+        GameFunnel $gameFunnel,
     ): int {
         $tz = 'Europe/Sofia';
         $day = $this->option('date')
@@ -102,6 +105,7 @@ class DailyActivityReportCommand extends Command
             'total_users' => User::count(),
             'new_emails' => $events->where('type', AuthEvent::TYPE_REGISTERED)
                 ->pluck('email')->filter()->values()->all(),
+            'game' => $this->gameLine($gameFunnel, $from, $to),
             'health' => $this->health($from, $to, $audience, $locks, $queue),
         ];
 
@@ -126,7 +130,7 @@ class DailyActivityReportCommand extends Command
     }
 
     /**
-     * Здравната част: четирите секции плюс обединения списък с проблемите.
+     * Здравната част: секциите плюс обединения списък с проблемите.
      *
      * Дневните числа (провалени задачи, тръгнали вълни) са за поискания ден;
      * моментните (дълбочина на опашката, липсващи рекапи, отворен кръг) са
@@ -146,6 +150,7 @@ class DailyActivityReportCommand extends Command
             'mail' => $this->mailHealth($from, $to, $audience),
             'recaps' => $this->recapHealth(),
             'league' => $this->leagueHealth($locks),
+            'game_tracks' => $this->gameTracksHealth(),
         ];
 
         $problems = [];
@@ -459,6 +464,175 @@ class DailyActivityReportCommand extends Command
         ];
     }
 
+    /** How many uncovered races the game-tracks line names before it only counts. */
+    private const UNCOVERED_RACES_SHOWN = 5;
+
+    /**
+     * Calendar coverage: upcoming races whose circuit has no track in the game.
+     *
+     * WeekTrackResolver skips such a race without a word and features the
+     * next game track instead, so that week's challenge, teaser, Telegram post
+     * and digest block quietly move on. Madrid and Sepang in 2026 were found
+     * that way, after the fact. Listed from the day a season syncs, a gap
+     * leaves months to build the track or to skip it on purpose.
+     *
+     * A line, never a problem: a gap months ahead is not work for today, and
+     * an alarm that repeats every day until a track is built stops being read.
+     *
+     * @return array<string, mixed>
+     */
+    private function gameTracksHealth(): array
+    {
+        if (! config('features.game')) {
+            return [
+                'enabled' => false,
+                'upcoming' => 0,
+                'uncovered' => [],
+                'uncovered_count' => 0,
+                'problems' => [],
+                'line' => 'Играта е изключена (FEATURE_GAME).',
+            ];
+        }
+
+        $trackSlugs = array_keys((array) config('game.tracks', []));
+
+        $upcoming = Race::query()
+            ->whereNotNull('race_datetime_utc')
+            ->where('race_datetime_utc', '>=', now())
+            ->orderBy('race_datetime_utc')
+            ->get();
+
+        // Keyed by races.jolpica_id, which holds the Jolpica circuit id — the
+        // same key config('game.tracks') and the resolver use.
+        $uncovered = $upcoming
+            ->reject(fn (Race $race): bool => in_array((string) $race->jolpica_id, $trackSlugs, true))
+            ->values();
+
+        $upcomingCount = $upcoming->count();
+        $uncoveredCount = $uncovered->count();
+        $labels = $uncovered->take(self::UNCOVERED_RACES_SHOWN)
+            ->map(fn (Race $race): string => $this->uncoveredRaceLabel($race))
+            ->all();
+
+        if ($upcomingCount === 0) {
+            $line = 'Няма предстоящи кръгове в календара (следващият сезон още не е синхронизиран).';
+        } elseif ($uncoveredCount === 0) {
+            $line = $upcomingCount === 1
+                ? 'Предстоящият кръг има писта в играта.'
+                : "Всички {$upcomingCount} предстоящи кръга имат писта в играта.";
+        } else {
+            $named = implode(', ', $labels);
+            $more = $uncoveredCount > self::UNCOVERED_RACES_SHOWN
+                ? ' и още '.($uncoveredCount - self::UNCOVERED_RACES_SHOWN)
+                : '';
+
+            $line = "{$uncoveredCount} от {$this->plural($upcomingCount, 'предстоящ кръг', 'предстоящи кръга')} "
+                .($uncoveredCount === 1 ? 'е без писта в играта и седмицата му се прескача' : 'са без писта в играта и седмиците им се прескачат')
+                .": {$named}{$more}.";
+        }
+
+        return [
+            'enabled' => true,
+            'upcoming' => $upcomingCount,
+            'uncovered' => $labels,
+            'uncovered_count' => $uncoveredCount,
+            'problems' => [],
+            'line' => $line,
+        ];
+    }
+
+    /** „madring (Гран при на Испания, 14.06.2027)" — the id is what goes into config/game.php. */
+    private function uncoveredRaceLabel(Race $race): string
+    {
+        $date = $race->race_datetime_utc->copy()->setTimezone('Europe/Sofia')->format('d.m.Y');
+        $id = $race->jolpica_id !== null && $race->jolpica_id !== '' ? $race->jolpica_id : 'без jolpica_id';
+
+        return "{$id} ({$race->name_bg}, {$date})";
+    }
+
+    /** How many link labels the game line names before it stops listing. */
+    private const GAME_SOURCES_SHOWN = 5;
+
+    /**
+     * The game in one line: opened → started, how far registered players got,
+     * which links brought people, and how many failures the browser reported.
+     *
+     * Opened and started are attempts (every page load, every „Карай");
+     * „до С1" and the valid lap are people, because the question there is how
+     * many got a result. Null when the game is switched off.
+     */
+    private function gameLine(GameFunnel $funnel, CarbonImmutable $from, CarbonImmutable $to): ?string
+    {
+        if (! config('features.game')) {
+            return null;
+        }
+
+        $counts = $funnel->counts($from, $to);
+        $failures = $funnel->failures($from, $to);
+        $starts = $counts['guest_starts'] + $counts['sessions'];
+        $review = $this->gameReviewPart();
+
+        if ($counts['views'] === 0 && $starts === 0 && $failures === 0) {
+            return $review === null ? 'Никой не е отварял играта.' : "Никой не е отварял играта · {$review}";
+        }
+
+        $parts = [
+            $this->plural($counts['views'], 'отваряне', 'отваряния')." ({$counts['mobile_views']} от телефон)",
+            $this->plural($starts, 'старт', 'старта')." ({$counts['guest_starts']} от гости)",
+            "регистрирани: {$this->plural($counts['sector_one'], 'човек', 'души')} до С1, {$counts['valid']} с валидна обиколка",
+        ];
+
+        $sources = $funnel->sources($from, $to);
+
+        if ($sources !== []) {
+            $named = [];
+
+            foreach (array_slice($sources, 0, self::GAME_SOURCES_SHOWN, preserve_keys: true) as $source => $people) {
+                $named[] = ((string) $source === '' ? 'без етикет' : (string) $source)." {$people}";
+            }
+
+            $more = count($sources) > self::GAME_SOURCES_SHOWN ? ', …' : '';
+            $parts[] = 'откъде (души): '.implode(', ', $named).$more;
+        }
+
+        $parts[] = "грешки: {$failures}";
+
+        if ($review !== null) {
+            $parts[] = $review;
+        }
+
+        return implode(' · ', $parts);
+    }
+
+    /**
+     * The anti-cheat review queue (W3.8, owner answer D7-5: a flag and a line
+     * in this report, never a blocking moderator): laps waiting for „Одобри“
+     * or „Отхвърли“ in Filament, now rather than for the day, like the queue
+     * depth. A line, not a problem: nothing breaks if Йордан does nothing,
+     * game:review-sweep approves each lap 48 h after its flag. Null when
+     * nothing waits, so a quiet day keeps its one short line.
+     */
+    private function gameReviewPart(): ?string
+    {
+        $waiting = GameLapRecord::query()
+            ->inReview()
+            ->selectRaw('COUNT(*) as laps, MIN(COALESCE(flagged_at, created_at)) as oldest')
+            ->toBase()
+            ->first();
+
+        $laps = (int) ($waiting->laps ?? 0);
+
+        if ($laps === 0 || $waiting->oldest === null) {
+            return null;
+        }
+
+        $since = CarbonImmutable::parse((string) $waiting->oldest, 'UTC')->setTimezone('Europe/Sofia')->format('d.m, H:i').' ч.';
+
+        return $laps === 1
+            ? "1 обиколка за преглед (от {$since})"
+            : "{$laps} обиколки за преглед (най-старата от {$since})";
+    }
+
     /**
      * Български етикет на вълната. Динамичните типове (куиз по седмица,
      * еднократен анонс) се разпознават по представка — иначе отчетът показва
@@ -536,6 +710,7 @@ class DailyActivityReportCommand extends Command
             ['Изходи', $stats['logouts']],
             ['Неуспешни опити', $stats['failed']],
             ['Общо потребители', $stats['total_users']],
+            ['Игра', $stats['game'] ?? 'изключена'],
         ]);
 
         $health = $stats['health'];
@@ -555,6 +730,7 @@ class DailyActivityReportCommand extends Command
             ['Писма', $health['mail']['line']],
             ['Рекапи', $health['recaps']['line']],
             ['Лига', $health['league']['line']],
+            ['Писти', $health['game_tracks']['line']],
         ]);
     }
 }

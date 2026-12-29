@@ -44,6 +44,40 @@ class GameSession extends Model
         self::MODE_RACE => 'Състезание',
     ];
 
+    /**
+     * Browser family from sessionDeviceContext() — never a version. Brave
+     * reports a Chrome user agent, so the client detects it through
+     * navigator.brave. Shared by the session start and the failure beacon.
+     */
+    public const BROWSER_LABELS = [
+        'safari' => 'Safari',
+        'chrome' => 'Chrome',
+        'firefox' => 'Firefox',
+        'edge' => 'Edge',
+        'brave' => 'Brave',
+        'other' => 'Друг/неизвестен',
+    ];
+
+    /** Operating system family, without a version. */
+    public const OS_LABELS = [
+        'ios' => 'iOS',
+        'android' => 'Android',
+        'windows' => 'Windows',
+        'macos' => 'macOS',
+        'linux' => 'Linux',
+        'other' => 'Друга/неизвестна',
+    ];
+
+    /** The human names of resources/js/game/renderTier.js RENDER_TIERS. */
+    public const RENDER_TIER_LABELS = [
+        'rescue' => 'Спасителна (R)',
+        'phone' => 'Телефон (P)',
+        'low' => 'Ниска (L)',
+        'medium' => 'Средна (M)',
+        'high' => 'Висока (H)',
+        'ultra' => 'Ултра (U)',
+    ];
+
     /** Етикетите за админа живеят на едно място — GameSessionPresentation. */
     public const TERMINAL_STATUSES = ['completed', 'quit', 'restarted', 'interrupted', 'error'];
 

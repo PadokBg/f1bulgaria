@@ -10,7 +10,9 @@ use App\Models\Prediction;
 use App\Models\Race;
 use App\Models\Season;
 use App\Models\User;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Присъжда значки на потребителите според представянето им в прогнозите.
@@ -19,7 +21,11 @@ use Illuminate\Support\Carbon;
 class BadgeService
 {
     /**
-     * Канонични дефиниции на значките (seed-ват се от BadgeSeeder).
+     * Canonical badge definitions. They reach the database only through
+     * syncDefinitions(): the sync_badge_definitions migration and
+     * padok:backfill-badges. A migration runs once per database, so a later
+     * change here (a new badge, a rename) needs its own migration that calls
+     * syncDefinitions() again.
      *
      * @var array<string, array{name:string, description:string, icon:string}>
      */
@@ -61,9 +67,12 @@ class BadgeService
             'description' => 'Записа първото си потвърдено време в играта.',
             'icon' => 'heroicon-o-clock',
         ],
+        // Renamed in W3.6 (owner answer D7-4): the official ghost is „Чичо
+        // Падок“. The slug stays, so badges already held keep their row;
+        // 2026_11_04 sync_badge_definitions_for_chicho_padok renames the row.
         'game-beat-official' => [
-            'name' => 'По-бърз от Падок',
-            'description' => 'Изпревари официалния дух на Падок на някоя писта.',
+            'name' => 'По-бърз от Чичо Падок',
+            'description' => 'Изпревари Чичо Падок, официалния дух на играта, на някоя писта.',
             'icon' => 'heroicon-o-sparkles',
         ],
         'game-five-tracks' => [
@@ -97,6 +106,39 @@ class BadgeService
     private const HIGH_SCORE_THRESHOLD = 45;
 
     private const POLE_MASTER_THRESHOLD = 5;
+
+    /**
+     * Upserts DEFINITIONS into the badges table by slug.
+     *
+     * Production deploys run migrations but never seeders, and award() can
+     * only attach a badge whose row exists — so a definition that lives only
+     * in code is a badge nobody can ever earn (prod had 5 of 12 rows for
+     * seven weeks). Name, description and icon follow the code; rows that are
+     * not in DEFINITIONS and existing awards are left alone.
+     *
+     * @return int how many definitions were missing and have been created
+     */
+    public function syncDefinitions(): int
+    {
+        $created = 0;
+
+        foreach (self::DEFINITIONS as $slug => $definition) {
+            $badge = Badge::query()->updateOrCreate(
+                ['slug' => $slug],
+                [
+                    'name' => $definition['name'],
+                    'description' => $definition['description'],
+                    'icon' => $definition['icon'],
+                ],
+            );
+
+            if ($badge->wasRecentlyCreated) {
+                $created++;
+            }
+        }
+
+        return $created;
+    }
 
     /**
      * Оценява значките за всички участници в дадено състезание (вика се след
@@ -190,6 +232,12 @@ class BadgeService
      * Значките от играта — вика се от ValidateGameLapJob СЛЕД успешна
      * валидация: отхвърлена от преиграването обиколка не бива да е раздала
      * значки, които няма как да се върнат.
+     *
+     * Only a 'verified' lap earns anything. A lap in 'review' (W3.8) is on
+     * the boards already, but its badges wait for Йордан's „Одобри“ or the
+     * 48 h game:review-sweep, which call this again: a badge is never
+     * revoked, and „Отхвърли“ must leave nothing behind. The same rule keeps
+     * the user's other laps in review out of the track counts below.
      */
     public function evaluateForGameLap(GameLapRecord $record): int
     {
@@ -198,14 +246,14 @@ class BadgeService
         if (
             $user === null
             || $record->sim_version !== (int) config('game.sim_version', 3)
-            || $record->verify_status === 'rejected'
+            || $record->verify_status !== 'verified'
         ) {
             return 0;
         }
 
         $awarded = $this->award($user, 'game-first-lap');
 
-        // По-бърз от официалния дух на Падок за тази писта.
+        // По-бърз от Чичо Падок (официалния дух, lapMs = Сребро) за тази писта.
         $ghostPath = public_path("game-ghosts/{$record->track_slug}.json");
         if (file_exists($ghostPath)) {
             try {
@@ -220,6 +268,7 @@ class BadgeService
 
         $tracksPlayed = GameLapRecord::query()
             ->counted()
+            ->notInReview()
             ->where('user_id', $user->id)
             ->distinct()
             ->count('track_slug');
@@ -232,16 +281,64 @@ class BadgeService
         }
 
         // Рекордът на пистата (лилаво): никой counted не е по-бърз.
-        $overallBest = GameLapRecord::query()
-            ->counted()
-            ->where('track_slug', $record->track_slug)
-            ->min('lap_ms');
-
-        if ($overallBest !== null && (int) $overallBest === $record->lap_ms) {
+        if ($this->trackRecordMs($record->track_slug) === $record->lap_ms) {
             $awarded += $this->award($user, 'game-track-record');
         }
 
         return $awarded;
+    }
+
+    /**
+     * game-track-record for the verified laps that hold the track record
+     * now. Called when a faster lap leaves the boards: „Отхвърли“ in the
+     * review, or the replay rejecting a lap that counted while it was
+     * pending. While that lap counted, every slower lap verified meanwhile
+     * failed the record check above and nothing would look at it again.
+     *
+     * Only the holder at this moment, never "whoever held it in between":
+     * badges are never revoked, so the rule stays the one evaluateForGameLap
+     * applies. A holder that is not verified yet gets its turn when it is.
+     *
+     * @return int how many badges were newly awarded
+     */
+    public function awardTrackRecordHolders(string $trackSlug): int
+    {
+        $recordMs = $this->trackRecordMs($trackSlug);
+
+        if ($recordMs === null) {
+            return 0;
+        }
+
+        $awarded = 0;
+
+        // Ties hold the record together, as they do in evaluateForGameLap.
+        // Without the trace and the frames: hundreds of KB a row, unused here.
+        $holders = GameLapRecord::query()
+            ->counted()
+            ->where('track_slug', $trackSlug)
+            ->where('lap_ms', $recordMs)
+            ->where('verify_status', 'verified')
+            ->with('user')
+            ->get(['id', 'user_id']);
+
+        foreach ($holders as $lap) {
+            if ($lap->user !== null) {
+                $awarded += $this->award($lap->user, 'game-track-record');
+            }
+        }
+
+        return $awarded;
+    }
+
+    /** The track's record on the boards (counted(): review and pending included). */
+    private function trackRecordMs(string $trackSlug): ?int
+    {
+        $best = GameLapRecord::query()
+            ->counted()
+            ->where('track_slug', $trackSlug)
+            ->min('lap_ms');
+
+        return $best !== null ? (int) $best : null;
     }
 
     /** Победителят в седмичното предизвикателство (game:weekly-wrap). */
@@ -257,11 +354,30 @@ class BadgeService
     {
         $badge = Badge::query()->where('slug', $slug)->first();
 
-        if ($badge === null || $user->badges()->where('badges.id', $badge->id)->exists()) {
+        if ($badge === null) {
+            // Not a normal "nothing to award": the definition never reached
+            // the database, so this badge cannot be earned by anyone until
+            // syncDefinitions() runs (migrate or padok:backfill-badges).
+            Log::warning('Badge award skipped: no badges row for the slug.', [
+                'slug' => $slug,
+                'user_id' => $user->id,
+            ]);
+
             return 0;
         }
 
-        $user->badges()->attach($badge->id, ['awarded_at' => Carbon::now()]);
+        if ($user->badges()->where('badges.id', $badge->id)->exists()) {
+            return 0;
+        }
+
+        try {
+            $user->badges()->attach($badge->id, ['awarded_at' => Carbon::now()]);
+        } catch (UniqueConstraintViolationException) {
+            // Another process awarded it between the look and the insert (the
+            // queue worker and an approval of the same player's other lap).
+            // The player has it; the caller goes on with the next badge.
+            return 0;
+        }
 
         return 1;
     }

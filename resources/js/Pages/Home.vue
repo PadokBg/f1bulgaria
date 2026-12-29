@@ -41,6 +41,8 @@ const allLinks = [
     { label: 'Сравни пилоти', desc: 'Двама пилоти един до друг', route: 'compare.index', feature: 'compare' },
     { label: 'Дуели', desc: 'Великите съперничества в историята', route: 'rivalries.index', feature: 'rivalries' },
     { label: 'Прогнози', desc: 'Познай подиума и събирай точки', route: 'leaderboard' },
+    // `src` marks the placement for the game's cookieless attribution.
+    { label: 'Игра', desc: 'Карай пистите от календара в браузъра', route: 'game', params: { src: 'explore' }, feature: 'game' },
     { label: 'Куиз', desc: 'Провери познанията си за Формула 1.', route: 'quiz', feature: 'quiz' },
     { label: 'Данни', desc: 'Какво показват данните след всеки кръг', route: 'racedata.index', feature: 'data_recap' },
     { label: 'Инженерство', desc: 'Как работи болидът, обяснено на български', route: 'engineering.index', feature: 'engineering' },
@@ -95,7 +97,7 @@ const restNews = computed(() => props.topNews.slice(1));
             </div>
 
             <span class="shrink-0 rounded-lg bg-red-600 px-5 py-2.5 text-center font-semibold text-white transition group-hover:bg-red-500">
-                {{ predictionCta.guest ? 'Регистрирай се и играй' : 'Дай прогноза' }}
+                {{ predictionCta.guest ? 'Регистрирай се и прогнозирай' : 'Дай прогноза' }}
             </span>
         </Link>
 
@@ -174,7 +176,7 @@ const restNews = computed(() => props.topNews.slice(1));
                 <Link
                     v-for="link in links"
                     :key="link.route"
-                    :href="route(link.route)"
+                    :href="route(link.route, link.params)"
                     class="group rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 transition duration-200 hover:border-red-600/50 hover:bg-zinc-900"
                 >
                     <div class="font-semibold text-white transition group-hover:text-red-400">{{ link.label }}</div>

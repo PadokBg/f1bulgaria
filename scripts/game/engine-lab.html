@@ -93,7 +93,10 @@
 </main>
 
 <script type="module">
-import { createEngineSound } from '/resources/js/game/sound.js';
+// The lab's wrapper: the game's sound plus setEngineModel, engineInfo, tuneEngine
+// and setHarvestLoad (sound.js createEngineLab; the game never ships them).
+import { createEngineLab } from '/resources/js/game/sound.js';
+import { SHIFT_RPM } from '/resources/js/game/drivetrain.js';
 import { V6_HYBRID_PRESET as PRESET } from '/resources/js/game/engineWorklet.js';
 
 /** [ключ, мин, макс, стъпка, етикет] — най-влиятелните параметри на тембъра. */
@@ -206,7 +209,7 @@ $('#reset').addEventListener('click', () => {
 // ── Звук ─────────────────────────────────────────────────────────────────
 const ensureSound = () => {
     if (!sound) {
-        sound = createEngineSound({ workletUrl: '/resources/js/game/engineWorklet.js' });
+        sound = createEngineLab({ workletUrl: '/resources/js/game/engineWorklet.js', shiftRpm: SHIFT_RPM });
         sound.setMuted(false);
     }
     sound.setVolume(Number($('#volume').value));

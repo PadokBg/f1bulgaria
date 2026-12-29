@@ -11,13 +11,27 @@ use App\Models\User;
 use App\Services\Badges\BadgeService;
 use Illuminate\Support\Carbon;
 
-it('създава дефинициите на значките, когато базата е празна', function () {
-    expect(Badge::query()->count())->toBe(0);
+/**
+ * Production as it was on 18.10.2026: the five prediction badges seeded on
+ * 31.08 and none of the later ones.
+ */
+function keepOnlyLaunchBadges(): void
+{
+    Badge::query()
+        ->whereNotIn('slug', ['first-prediction', 'perfect-podium', 'high-scorer', 'pole-master', 'season-champion'])
+        ->delete();
+}
 
-    $this->artisan('padok:backfill-badges')->assertSuccessful();
+it('досъздава липсващите дефиниции на значките', function () {
+    keepOnlyLaunchBadges();
+    expect(Badge::query()->count())->toBe(5);
+
+    $this->artisan('padok:backfill-badges')
+        ->expectsOutputToContain('Добавени дефиниции на значки: '.(count(BadgeService::DEFINITIONS) - 5))
+        ->assertSuccessful();
 
     expect(Badge::query()->count())->toBe(count(BadgeService::DEFINITIONS))
-        ->and(Badge::query()->where('slug', 'first-prediction')->exists())->toBeTrue();
+        ->and(Badge::query()->where('slug', 'streak-3')->exists())->toBeTrue();
 });
 
 it('дава „Дебют" на всеки с поне една прогноза, включително за предстоящ кръг', function () {
@@ -96,6 +110,7 @@ it('повторен пуск не дублира нищо', function () {
 });
 
 it('dry-run не пише нищо', function () {
+    keepOnlyLaunchBadges();
     $user = User::factory()->create();
     $season = Season::factory()->create(['is_current' => true]);
     $race = Race::factory()->create(['season_id' => $season->id]);
@@ -103,6 +118,41 @@ it('dry-run не пише нищо', function () {
 
     $this->artisan('padok:backfill-badges', ['--dry-run' => true])->assertSuccessful();
 
-    expect(Badge::query()->count())->toBe(0)
+    expect(Badge::query()->count())->toBe(5)
         ->and($user->fresh()->badges()->count())->toBe(0);
+});
+
+it('dry-run казва кои дефиниции липсват в базата', function () {
+    keepOnlyLaunchBadges();
+
+    $this->artisan('padok:backfill-badges', ['--dry-run' => true])
+        ->expectsOutputToContain('Дефиниции на значки в базата: 5 от '.count(BadgeService::DEFINITIONS).' (липсват: streak-3, game-first-lap')
+        ->assertSuccessful();
+});
+
+it('dry-run потвърждава пълния набор след миграцията', function () {
+    $this->artisan('padok:backfill-badges', ['--dry-run' => true])
+        ->expectsOutputToContain('Дефиниции на значки в базата: '.count(BadgeService::DEFINITIONS).' от '.count(BadgeService::DEFINITIONS).'.')
+        ->assertSuccessful();
+});
+
+it('присъжда „Постоянство", пропуснато заради липсващата дефиниция', function () {
+    keepOnlyLaunchBadges();
+
+    $season = Season::factory()->create(['is_current' => true]);
+    $user = User::factory()->create();
+
+    foreach ([1, 2, 3] as $round) {
+        $race = Race::factory()->create([
+            'season_id' => $season->id,
+            'round' => $round,
+            'race_datetime_utc' => now()->subWeeks(4 - $round),
+        ]);
+        $prediction = Prediction::factory()->create(['user_id' => $user->id, 'race_id' => $race->id]);
+        PredictionScore::factory()->create(['prediction_id' => $prediction->id, 'points' => 10]);
+    }
+
+    $this->artisan('padok:backfill-badges')->assertSuccessful();
+
+    expect($user->fresh()->badges()->pluck('slug')->all())->toContain('streak-3');
 });

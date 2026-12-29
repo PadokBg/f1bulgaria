@@ -17,6 +17,7 @@ use App\Http\Controllers\F2TeamsController;
 use App\Http\Controllers\FeedbackController;
 use App\Http\Controllers\FeedController;
 use App\Http\Controllers\GameController;
+use App\Http\Controllers\GameFailureController;
 use App\Http\Controllers\GameFeedbackController;
 use App\Http\Controllers\GameLeaderboardController;
 use App\Http\Controllers\GameSessionController;
@@ -189,6 +190,13 @@ Route::middleware('feature:game')->group(function () {
     Route::post('/game/feedback', [GameFeedbackController::class, 'store'])
         ->middleware(['auth', 'throttle:5,1,game-feedback'])
         ->name('game.feedback.store');
+
+    // Failure beacon (white-screen fix, Wave 2): open to guests, because most
+    // failures happen before an account or a run exists. Named bucket, so a
+    // failing client cannot exhaust the other game buckets.
+    Route::post('/game/failure', [GameFailureController::class, 'store'])
+        ->middleware('throttle:20,1,game-failure')
+        ->name('game.failure.store');
 });
 
 // „Инженерство“ — обяснителната рубрика за техниката. Съдържанието е в

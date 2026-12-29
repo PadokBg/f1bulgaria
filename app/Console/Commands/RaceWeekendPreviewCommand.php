@@ -10,6 +10,7 @@ use App\Models\Driver;
 use App\Models\Race;
 use App\Models\RaceSession;
 use App\Models\Season;
+use App\Services\Newsletter\GameMailBlocks;
 use App\Services\Newsletter\NewsletterAudience;
 use App\Services\Predictions\PredictionLockService;
 use App\Services\Standings\StandingsService;
@@ -18,6 +19,7 @@ use Carbon\CarbonInterface;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\URL;
+use Throwable;
 
 class RaceWeekendPreviewCommand extends Command
 {
@@ -36,8 +38,12 @@ class RaceWeekendPreviewCommand extends Command
     /** Съкратени имена на дните, индекс = Carbon dayOfWeek (0 = неделя). */
     private const WEEKDAYS = ['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 
-    public function handle(NewsletterAudience $audience, StandingsService $standings, PredictionLockService $locks): int
-    {
+    public function handle(
+        NewsletterAudience $audience,
+        StandingsService $standings,
+        PredictionLockService $locks,
+        GameMailBlocks $gameBlocks,
+    ): int {
         $season = Season::current();
 
         if ($season === null) {
@@ -60,6 +66,17 @@ class RaceWeekendPreviewCommand extends Command
         $deadline = $locks->lockDeadline($race);
         $deadlineText = $deadline !== null && $deadline->isFuture() ? $this->sofia($deadline) : null;
 
+        // An inline line, not a second button: the prediction stays the
+        // mail's only call to action. Optional, so a failure here drops the
+        // line, never the preview — the weekly schedule has no second run.
+        try {
+            $game = $gameBlocks->preview($race);
+        } catch (Throwable $e) {
+            report($e);
+            $this->warn("Редът за играта се провали — preview-то тръгва без него: {$e->getMessage()}");
+            $game = null;
+        }
+
         $recipients = $audience->users();
 
         foreach ($recipients as $user) {
@@ -69,6 +86,7 @@ class RaceWeekendPreviewCommand extends Command
                 $stake,
                 $deadlineText,
                 userUnsubscribeUrl: URL::signedRoute('newsletter.user-unsubscribe', ['user' => $user->id]),
+                game: $game,
             ));
         }
 
@@ -81,6 +99,7 @@ class RaceWeekendPreviewCommand extends Command
                 $stake,
                 $deadlineText,
                 unsubscribeToken: $subscriber->unsubscribe_token,
+                game: $game,
             ));
         }
 

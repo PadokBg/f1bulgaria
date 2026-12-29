@@ -1,7 +1,9 @@
 /.phpunit.cache
 /node_modules
 /public/build
+/public/build-*
 /public/hot
+/public/hot.*
 /public/storage
 /storage/*.key
 /storage/pail
@@ -26,5 +28,10 @@ yarn-error.log
 /public/sitemap-news.xml
 /public/sitemap-content.xml
 /bootstrap/ssr
+/bootstrap/ssr-*
+/public/**/*.gz
+/public/**/*.br
 /resources/js/ziggy.js
 ssr-daemon.log
+# Git Bash crash dumps (msys) on the dev machine
+*.stackdump

@@ -15,6 +15,14 @@ class GameRaceRecord extends Model
     /** @use HasFactory<GameRaceRecordFactory> */
     use HasFactory;
 
+    /**
+     * The board of a race whose trace names no level or laps: today's race
+     * (C1), so omitting them gains nothing.
+     */
+    public const DEFAULT_LEVEL = 'champion';
+
+    public const DEFAULT_LAPS = 3;
+
     /** @var list<string> */
     protected $fillable = [
         'user_id',
@@ -26,10 +34,13 @@ class GameRaceRecord extends Model
         'input_trace',
         'sim_version',
         'race_version',
+        'level',
+        'laps',
         'verify_status',
         'verified_total_ms',
         'ghost_frames',
         'race_ticks',
+        'steer_class',
     ];
 
     /** @var list<string> */
@@ -45,6 +56,7 @@ class GameRaceRecord extends Model
             'position' => 'integer',
             'sim_version' => 'integer',
             'race_version' => 'integer',
+            'laps' => 'integer',
             'verified_total_ms' => 'integer',
             'race_ticks' => 'integer',
         ];
@@ -64,6 +76,21 @@ class GameRaceRecord extends Model
             ->where($query->qualifyColumn('sim_version'), (int) config('game.sim_version', 3))
             ->where($query->qualifyColumn('race_version'), (int) config('game.race_version', 1))
             ->where($query->qualifyColumn('verify_status'), '!=', 'rejected');
+    }
+
+    /**
+     * One board (W3.4): races are ranked per level and lap count, never
+     * across them — a 1-lap Новак sprint and a 3-lap Шампион race are
+     * different contests.
+     *
+     * @param  Builder<GameRaceRecord>  $query
+     * @return Builder<GameRaceRecord>
+     */
+    public function scopeOnBoard(Builder $query, string $level, int $laps): Builder
+    {
+        return $query
+            ->where($query->qualifyColumn('level'), $level)
+            ->where($query->qualifyColumn('laps'), $laps);
     }
 
     /** @return BelongsTo<User, $this> */

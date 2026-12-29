@@ -5,6 +5,15 @@
  * възстановяват от дълбочината, така че няма второ рисуване на сцената. Самият
  * AO и bilateral denoise са на половин резолюция; един лек fullscreen pass ги
  * смесва обратно в линейния HDR кадър преди bloom/tone mapping.
+ *
+ * Nothing within AO_NEAR_FADE of the eye gets AO. Onboard, that is the chassis
+ * around the driver and the camera-space cockpit drawn over it; the cockpit
+ * writes no depth, so it would otherwise inherit the AO of the GLB interior it
+ * hides. GTAO skips those pixels outright (about half the onboard frame is
+ * chassis, so this roughly halves the AO cost there) and the full-resolution
+ * composite fades AO in over the band, plus honours the cockpit coverage alpha
+ * (see postfx.js). A chase or TV camera almost never has scenery that close,
+ * and AO two metres from the lens would hardly read anyway.
  */
 
 import * as THREE from 'three';
@@ -15,19 +24,67 @@ import {
     PoissonDenoiseShader,
 } from 'three/addons/shaders/PoissonDenoiseShader.js';
 
+// PadokComposer (ultra U2): Ultra's three rotating targets load with this chunk.
+export { installPadokComposer, PadokComposer } from './padokComposer.js';
+
 const RESOLUTION_SCALE = 0.5;
 const GTAO_SAMPLES = 8;
 const DENOISE_SAMPLES = 8;
+
+/**
+ * View distance (m): no AO below [0], full AO beyond [1]. From the onboard eye
+ * the farthest visible pixel of the Padok P26 (its nose and front wing) is
+ * 2.264 m away (cockpit-post-selftest measures it), so the skip starts just
+ * past it: GTAO never runs on the nose, the sidepods or the tyres.
+ *
+ * @type {readonly [number, number]}
+ */
+export const AO_NEAR_FADE = Object.freeze([2.3, 2.6]);
+
+/**
+ * View distance (m): full AO up to [0], none beyond [1]. There its radius is a pixel or two, and further out one step of
+ * the depth buffer is longer than it: on the night sky's glow, 1,960 m away, that drew fine lines.
+ *
+ * @type {readonly [number, number]}
+ */
+export const AO_FAR_FADE = Object.freeze([250, 450]);
+
+/** The early-out of three's GTAOShader main(); both skips hook into it. */
+const GTAO_DEPTH_GUARD = 'if (depth >= 1.0) {';
+
+/**
+ * GTAOShader's fragment with the near and the far skip: a discarded pixel keeps the white
+ * clear of the AO target (= no occlusion), the same path the sky takes.
+ * getViewZ() is declared above main() in r180.
+ *
+ * @returns {string}
+ */
+export function nearSkippingGtaoFragment() {
+    const source = GTAOShader.fragmentShader;
+    if (source.split(GTAO_DEPTH_GUARD).length !== 2) {
+        throw new Error('ultraPostfx: GTAOShader early-out changed; re-check the AO skips');
+    }
+
+    return source.replace(
+        GTAO_DEPTH_GUARD,
+        `if (depth >= 1.0 || -getViewZ(depth) < ${AO_NEAR_FADE[0].toFixed(4)} || -getViewZ(depth) > ${AO_FAR_FADE[1].toFixed(1)}) {`
+    );
+}
 
 const COMPOSITE_SHADER = {
     name: 'RacingUltraGtaoComposite',
     uniforms: {
         tDiffuse: { value: null },
         tAo: { value: null },
+        tDepth: { value: null },
         // Финален мек слой: дори напълно затворен пиксел не може да потъмнее
         // с повече от ~23%, за да не изглежда дневната сцена мръсна.
         uIntensity: { value: 0.52 },
         uMinAo: { value: 0.55 },
+        uNearFade: { value: new THREE.Vector2().fromArray(AO_NEAR_FADE) },
+        uFarFade: { value: new THREE.Vector2().fromArray(AO_FAR_FADE) },
+        cameraNear: { value: 0.1 },
+        cameraFar: { value: 1000 },
     },
     vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -37,16 +94,27 @@ const COMPOSITE_SHADER = {
         }
     `,
     fragmentShader: /* glsl */ `
+        #include <packing>
+
         uniform sampler2D tDiffuse;
         uniform sampler2D tAo;
+        uniform sampler2D tDepth;
         uniform float uIntensity;
         uniform float uMinAo;
+        uniform vec2 uNearFade;
+        uniform vec2 uFarFade;
+        uniform float cameraNear;
+        uniform float cameraFar;
         varying vec2 vUv;
 
         void main() {
             vec4 base = texture2D(tDiffuse, vUv);
             float ao = max(texture2D(tAo, vUv).r, uMinAo);
-            base.rgb *= mix(1.0, ao, uIntensity);
+            // Full resolution, so the half-res AO cannot bleed onto the
+            // chassis/cockpit edge; alpha 0 = camera-space cockpit layer.
+            float viewDist = -perspectiveDepthToViewZ(texture2D(tDepth, vUv).r, cameraNear, cameraFar);
+            float reach = smoothstep(uNearFade.x, uNearFade.y, viewDist) * (1.0 - smoothstep(uFarFade.x, uFarFade.y, viewDist)) * smoothstep(0.2, 0.6, base.a);
+            base.rgb *= mix(1.0, ao, uIntensity * reach);
             gl_FragColor = base;
         }
     `,
@@ -135,7 +203,7 @@ class HalfResolutionGtaoPass extends Pass {
             },
             uniforms: THREE.UniformsUtils.clone(GTAOShader.uniforms),
             vertexShader: GTAOShader.vertexShader,
-            fragmentShader: GTAOShader.fragmentShader,
+            fragmentShader: nearSkippingGtaoFragment(),
             depthTest: false,
             depthWrite: false,
             blending: THREE.NoBlending,
@@ -190,6 +258,7 @@ class HalfResolutionGtaoPass extends Pass {
             toneMapped: false,
         });
         this.compositeMaterial.uniforms.tAo.value = this.denoiseTarget.texture;
+        this.compositeMaterial.uniforms.tDepth.value = depthTexture;
         this.quad = new FullScreenQuad(null);
         this.clearColor = new THREE.Color();
     }
@@ -221,7 +290,10 @@ class HalfResolutionGtaoPass extends Pass {
         gtao.cameraProjectionMatrixInverse.value.copy(camera.projectionMatrixInverse);
         gtao.cameraWorldMatrix.value.copy(camera.matrixWorld);
         this.denoiseMaterial.uniforms.cameraProjectionMatrixInverse.value.copy(camera.projectionMatrixInverse);
-        this.compositeMaterial.uniforms.tDiffuse.value = readBuffer.texture;
+        const composite = this.compositeMaterial.uniforms;
+        composite.tDiffuse.value = readBuffer.texture;
+        composite.cameraNear.value = camera.near;
+        composite.cameraFar.value = camera.far;
 
         const clearColor = renderer.getClearColor(this.clearColor);
         const clearAlpha = renderer.getClearAlpha();

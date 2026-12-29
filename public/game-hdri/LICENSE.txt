@@ -1,0 +1,8 @@
+Снимки на небето (HDRI)
+
+- sky_2k.hdr            kloofendal_43d_clear_puresky, https://polyhaven.com/a/kloofendal_43d_clear_puresky
+- sky_overcast_2k.hdr   kloofendal_overcast_puresky, https://polyhaven.com/a/kloofendal_overcast_puresky
+
+Автор: Greg Zaal, Poly Haven. Файловете са непроменени: MD5 съвпада с този на 2K версията в Poly Haven (24.12.2026).
+Лиценз: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/ ; https://polyhaven.com/license .
+Атрибуция не се изисква; записана е тук за произхода.

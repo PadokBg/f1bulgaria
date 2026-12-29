@@ -19,11 +19,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { Water } from 'three/examples/jsm/objects/Water.js';
 import { curvatureRanges } from './sim.js';
 import { applyPatch } from './materialPatch.js';
-import { buildHoardings } from './hoardings.js';
-import { makeDetailMaps, makeNoiseNormalMap } from './facades.js';
+import { buildHoardings, circuitNameBg } from './hoardings.js';
+import { nightFlood } from './nightFlood.js';
+import { makeDetailMaps, makeNoiseNormalMap, standHeight } from './facades.js';
+import { GRID_BOX, applyTunnelOpenness, gridLayoutFor, surfaceTierFor } from './surfaceShader.js';
+import { TUNNEL_LIGHT } from './tunnelLight.js';
 
 // Семплерът на терена е собственост на terrain.js; re-export за mesh.js,
 // който го взима оттук от първия ден.
@@ -32,6 +34,11 @@ export { createTerrainSampler } from './terrain.js';
 // Синхронизирани с mesh.js — банкетът и реквизитът трябва да се снаждат.
 const RUNOFF_DROP = 0.035;
 const RUNOFF_WIDTH = 8;
+/** mesh.js SKIRT_SLOPE: past the verge's 8 m its skirt falls 0.15 m/m. */
+const SKIRT_SLOPE = 0.15;
+
+/** trackside.js ARMCO: the upper rail's top over the ground at the wall line (rails[1] + 0.31). */
+const ARMCO_TOP = 1.03;
 
 /** Височината на тревата спрямо асфалта (Y.grass в mesh.js). */
 const Y_GRASS = -0.12;
@@ -43,31 +50,67 @@ const TILE = 4;
 const CHUNK_ROWS = 120;
 
 const DECOR = {
-    gravel: 0xb9a878,
-    sand: 0xf0e2c0,
     asphaltRunoff: 0x46464c,
     pitLane: 0x3d3d44,
     pitApron: 0x55555c,
-    pitWallTop: 0xd9dde2,
-    pitWallBottom: 0x8f959c,
+    // Weathered concrete (albedo about 0.35), not the old near-white that
+    // read as snow banks on the street circuits (QA V13).
+    pitWallTop: 0x9b9d9a,
+    pitWallBottom: 0x7c7f80,
+    wallJoint: 0x3f4143,
     garageBody: 0xb6b9bf,
     garageRoof: 0x585d66,
     gantry: 0x33373d,
-    sausage: 0xe07b1a,
     tyre: 0x1c1c1f,
     tyreAccent: [0xd0d0d4, 0xc23a32],
     belt: 0x1a1a1d,
     tecpro: [0xd42a26, 0xf0f0f0],
-    wheelSteel: 0xe8eaee,
-    water: 0x14507a,
-    yacht: 0xf2f3f5,
     concrete: 0xb3ada0,
     concreteLow: 0x8f8a7e,
 };
 
-/** Височинно наслояване (виж Y в mesh.js) — под ръбовите линии (0.012). */
-const Y_GRID = 0.013;
-const Y_GRAVEL = -0.1;
+/** Jersey-barrier segment length: a dark joint every this many metres of concrete wall. */
+const WALL_SEGMENT = 3;
+
+/** A quad's two triangles over its corners 0..3 (counter-clockwise). */
+const QUAD_INDEX = [0, 1, 2, 0, 2, 3];
+
+/** Височинно наслояване (виж Y в mesh.js): 4 cm over the lowered verge, whose grass came through at 2. */
+const Y_GRAVEL = -0.08;
+
+/**
+ * Asphalt run-off sits flush with the track edge: 4 mm under the asphalt so
+ * the two never z-fight, and 11.6 cm over the lowered verge (mesh.js grassLow).
+ */
+const Y_RUNOFF_ASPHALT = -0.004;
+
+/** One white texel: on tier P the map of a material that has none, to link the program of one that has (exactly × 1). */
+const WHITE_TEXEL = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+WHITE_TEXEL.needsUpdate = true;
+
+/**
+ * Pits high over another part of the lap (step 7 W6 F4): Monaco's harbour road
+ * runs ten metres under the garage building, which hung in the sky for whoever
+ * drives there. `back`: where the building ends, metres beyond the lane: 3.5 m
+ * short of that road, clear of its wall and its boards (elsewhere 13).
+ * `masonry` carries it, so many metres down from the lane, past the lowest
+ * land (0: no wall, the building hangs beside the road): the one tall body W6
+ * adds beside a full window there. It never sees the sun, and its light falls
+ * from its top to its foot without a line across, because the street fence's
+ * wire runs before it. On the screen it stays under the paved land in the sun
+ * beside its two ends, and nearer to it than the black it was.
+ * `lane`: its asphalt without the blue of DECOR.pitLane, which stood violet in the open sun of the quay.
+ * `tone`: [top, foot]. What the sky gives a face in the shade is blue and a
+ * tenth of the sun, but half of it in a phone's light: there the same stone
+ * has a paint of its own (`phone`).
+ */
+const HIGH_PITS = {
+    monaco: { lane: 0x3e3e40, back: 4.5, masonry: 24, tone: [0xc2a684, 0xa0896c], phone: [0x6a665b, 0x605c53] },
+    interlagos: { masonry: 19, tone: [0x5e5a51, 0x5e5a51] },
+};
+
+/** Lift of the rescue grid mesh over the asphalt (the pre-U1 grid's Y_GRID). */
+const Y_RESCUE_GRID = 0.013;
 
 /**
  * Общото време на плата (знамена): едно uniform-обектче, споделено от всички
@@ -82,11 +125,34 @@ export const FLAG_UNIFORMS = { uTime: { value: 0 } };
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
  * @param {object} sampler Общият терен (terrain.js createTerrainSampler): heightAt(x, z)
- * @param {{lowPower?: boolean, quality?: object, night?: boolean, maxAniso?: number, look?: object, getCarPosition?: (() => THREE.Vector3)|null}} [options]
+ * @param {{lowPower?: boolean, quality?: object, night?: boolean, maxAniso?: number, look?: object, phone?: boolean, getCarPosition?: (() => THREE.Vector3)|null}} [options]
+ *        phone: tier P (buildTrackMeshes): the materials that can link one program do (W5.1)
  * @returns {DecorResult}
  */
-export function buildCircuitDecor(track, circuit, sampler, options = {}) {
+export function buildCircuitDecor(track, circuit, sampler, options) {
+    const phases = circuitDecorPhases(track, circuit, sampler, options);
+    let phase;
+    do {
+        phase = phases.next();
+    } while (!phase.done);
+
+    return phase.value;
+}
+
+/**
+ * buildCircuitDecor in two phases (step 7 W5.3, mesh.js trackMeshPhases): the
+ * pit complex, then everything else. Same calls, same order.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {import('./circuits.js').CircuitStyle} circuit
+ * @param {object} sampler
+ * @param {object} [options]
+ * @returns {Generator<string, ReturnType<typeof buildCircuitDecor>>}
+ */
+export function* circuitDecorPhases(track, circuit, sampler, options = {}) {
     const look = options.look ?? circuit.look ?? {};
+    // Rescue (shadows 'off') is frozen: no new shader code (ultra-plan M20).
+    const rescue = surfaceTierFor({ lowPower: options.lowPower === true, quality: options.quality ?? null }) === 'R';
     const opts = {
         lowPower: options.lowPower === true,
         quality: options.quality ?? null,
@@ -94,12 +160,32 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
         maxAniso: Math.max(1, options.maxAniso ?? 1),
         look,
         sampler,
+        propSampler: sampler,
         getCarPosition: typeof options.getCarPosition === 'function' ? options.getCarPosition : null,
         // Телефонът не хвърля сенки от декора (Game чисти и без това) и не
         // носи детайлни карти — един fetch по-малко на фрагмент бетон.
         castShadow: options.lowPower !== true,
         detail: options.lowPower === true ? null : makeDetailMaps(),
+        // P0 openness on the gallery, street walls, fences and poles; null =
+        // no tunnel, or rescue.
+        tunnelLight: circuit.tunnel && !rescue ? circuit.tunnel : null,
+        // A build on tier R: the street fences start on their rail-only
+        // texture (STRUCTURE_GUARD; setRescueStructures switches it later).
+        rescue,
+        guarded: STRUCTURE_GUARD.streetGuardCircuits.includes(track.slug),
+        pitFenceLevel: streetFenceBuildLevel(STRUCTURE_GUARD, track.slug, 0, options.lowPower === true),
+        pitFenceTone: options.lowPower !== true && !rescue && options.quality?.postFx === false ? (STRUCTURE_GUARD.pitFenceOnLow[track.slug] ?? 1) : 1,
+        phone: options.phone === true,
+        // FEATURE_GAME_VISUALS_V2: the O4 neutral LED tunnel strip.
+        visualsV2: options.visualsV2 === true,
+        // The roadside rows of the track file (scenery.js): track.js hands on only the lists it knows.
+        scenery: options.landmarks?.scenery ?? [],
+        // W4.4: where the TV structures stand (SightRecords), for sightTags.js.
+        sightRecords: {},
+        // Night: the floodlight on the road's walls and the pit lane.
+        flood: nightFlood(circuit, options.visualsV2 === true && !rescue),
     };
+    opts.walls = wallMaterials(opts);
 
     const group = new THREE.Group();
     const animations = [];
@@ -112,21 +198,44 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
         animations.push(pit.animate);
     }
 
+    yield 'decor';
+    // Props behind a street circuit's walls (boards, marshals, flags) stand on
+    // its short verge (groundY), except on the pit side of the pit rows, where
+    // mesh.js keeps the full verge (loweredVergeRows; no run-off rows here).
+    if (circuit.streetWalls) {
+        opts.propSampler = Object.create(sampler, {
+            streetVerge: { value: (i, offset) => offset * pit.sign < 0 || (i - pit.from + track.count) % track.count > pit.to - pit.from },
+        });
+    }
+
     // Материалът на чакъла се подменя от Game.#loadTrackTextures с истинска
     // PBR текстура (public/game-textures/gravel), ако се зареди навреме.
     let gravelMaterial = null;
+    // Asphalt run-off goes to surfaceShader as the 'runoff' kind (mesh.js surfaces).
+    let runoffMaterial = null;
 
-    group.add(buildGridSlots(track, straight));
+    // The grid boxes are painted by surfaceShader at race.js gridSlot():
+    // lit, wet and shadowed like the road, and where the cars really stand.
+    // Rescue compiles no grid, so it gets the pre-U1 unlit mesh at the same
+    // boxes (the surface controller toggles it with the tier). Tier P builds
+    // none: R there is a new Game, and compile() links a hidden mesh too.
+    const rescueGrid = opts.phone ? null : buildRescueGrid(track);
+    if (rescueGrid) {
+        rescueGrid.visible = rescue;
+        group.add(rescueGrid);
+    }
 
-    const gantry = buildStartGantry(track, circuit, opts);
+    const gantry = buildStartGantry(track, opts);
     group.add(gantry.group);
 
     // Мостове: пасарелка над най-дългата права (без градските писти) и
     // автоматично детектираните грейд-сепарации (осмицата на Сузука).
+    let banners = [];
     if (!circuit.streetWalls) {
         const footbridge = buildFootbridge(track, pit, opts);
         if (footbridge) {
-            group.add(footbridge);
+            group.add(footbridge.mesh);
+            banners = footbridge.banners;
         }
     }
     const crossover = buildCrossoverBridges(track, opts);
@@ -140,6 +249,8 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
             group.add(gravel);
             if (circuit.runoff !== 'asphalt') {
                 gravelMaterial = gravel.material;
+            } else {
+                runoffMaterial = gravel.material;
             }
         }
 
@@ -153,13 +264,6 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
 
     for (const mesh of buildMarkerBoards(track, opts)) {
         group.add(mesh);
-    }
-
-    if (circuit.sausageKerbs) {
-        const sausages = buildSausageKerbs(track);
-        if (sausages) {
-            group.add(sausages);
-        }
     }
 
     if (circuit.streetWalls) {
@@ -180,6 +284,7 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
     const hoardings = buildHoardings(track, pit, {
         segments: hoardingSegments(track),
         ground: (meters, offset) => groundYAt(track, sampler, meters, offset),
+        barrierTop: barrierTops(track, circuit, sampler),
         batch: (geometries, material, flags) => batchChunks(geometries, material, flags),
         grandstand: circuit.startGrandstands ? { sign: -pit.sign, fromMeters: -20, toMeters: 150 } : null,
         tunnel: tunnel ? { rowFrom: tunnel.rowFrom, rowTo: tunnel.rowTo } : null,
@@ -188,35 +293,29 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
         look,
         maxAniso: opts.maxAniso,
         castShadow: opts.castShadow,
+        banners,
     });
     if (hoardings) {
+        // FIX-HRD-MCF (LD-A3 step 3): a build on tier R starts with the near-band boards hidden; setRescueStructures
+        // switches them with the tier later.
+        showBoards(hoardings.mesh, !opts.rescue, 'near');
+        showBoards(hoardings.mesh, false, 'twin');
+        // Their colours are white already: where there are tyre walls (gravel), tier P reads them, for one program with the belts.
+        hoardings.material.vertexColors = opts.phone && circuit.runoff === 'gravel';
         group.add(hoardings.mesh);
     }
 
-    // Мраморчетата на изхода на завоите — физическите топчета гума, които
-    // асфалтовият шейдър (тъмната ивица) не може да даде.
-    const marbles = buildMarbles(track, opts);
-    if (marbles) {
-        group.add(marbles);
-    }
+    // Marbles are the asphalt shader's density field: at real density (40-90k
+    // pieces per corner) instances are unaffordable, and 56 pebbles per corner
+    // read as litter, not marbles.
 
-    if (circuit.landmark?.type === 'ferris_wheel') {
-        const wheel = buildFerrisWheel(track, circuit, sampler);
-        group.add(wheel.group);
-        animations.push(wheel.animate);
-    }
-
-    if (circuit.landmark?.type === 'harbor') {
-        const harbor = buildHarbor(track, circuit, opts);
-        group.add(harbor.group);
-        animations.push(harbor.animate);
-        disposables.push(...harbor.disposables);
-    }
+    // circuit.landmark (Monaco's harbour, Suzuka's ferris wheel) is the lazy
+    // trackDressing.js chunk: Game attaches it before its warm-up.
 
     // Развети знамена край стартовата зона — животът в кадъра, който продава
     // сцената. Български трикольори между пъстрите: публиката ни е нашата.
     if (circuit.startGrandstands || circuit.streetWalls) {
-        const flags = buildStartFlags(track, pit, sampler);
+        const flags = buildStartFlags(track, pit, opts.propSampler, opts.phone);
         group.add(flags.group);
         animations.push(flags.animate);
     }
@@ -228,16 +327,17 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
 
     // Маршалски постове на тежките завои — Game развява жълтия флаг на
     // най-близкия пост, докато тече връщането на пистата.
-    const marshals = buildMarshalPosts(track, sampler);
+    const marshals = buildMarshalPosts(track, opts.propSampler, opts.phone);
     group.add(marshals.group);
     const marshalPosts = marshals.posts;
 
     // Нощно състезание: прожекторните кули СА светлината (директната в Game
     // е сборният им ефект) — тук са само визуалните пилони с греещи глави;
     // ореолите/конусите ги прави nightLights по списъка floodlights.
+    const grandstandBounds = computeGrandstandBounds(track, circuit, pit, sampler);
     let floodlights = [];
     if (opts.night) {
-        const towers = buildFloodlightTowers(track, pit, circuit.startGrandstands === true, opts);
+        const towers = buildFloodlightTowers(track, pit, circuit.startGrandstands === true, grandstandBounds, opts);
         group.add(towers.group);
         floodlights = towers.towers;
     }
@@ -247,13 +347,13 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
     group.add(helicopter.group);
     animations.push(helicopter.animate);
 
-    const grandstandBounds = computeGrandstandBounds(track, circuit, pit, sampler);
-
     const result = {
         group,
         startLights: gantry.lights,
+        gantryEmitters: gantry.emitters,
         animations,
         gravelMaterial,
+        runoffMaterial,
         marshalPosts,
         // Диапазонът на пит комплекса (редове спрямо ред 0 + страна) — mesh.js
         // го ползва, за да не слага стълбчета/трибуни върху питлейна.
@@ -265,6 +365,10 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
         tunnel: tunnel ? { from: circuit.tunnel.from, to: circuit.tunnel.to, rowFrom: tunnel.rowFrom, rowTo: tunnel.rowTo } : null,
         disposables,
         setGantryText: gantry.setText,
+        overheadOccluders: overheadFootprints(group),
+        rescueGrid,
+        wallMaterials: opts.walls,
+        sightRecords: opts.sightRecords,
     };
 
     // Същите полета и върху userData на групата: Game може да ги чете без
@@ -278,18 +382,167 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
  * @typedef {object} DecorResult
  * @property {THREE.Group} group
  * @property {THREE.MeshStandardMaterial[]} startLights Петте колони светлини (Game.#launchFrame)
+ * @property {(out: Float32Array, first?: number) => number} gantryEmitters The five start-light columns (lit or dark) as wet-streak sources (8 floats each, kind 2)
  * @property {Array<(dt: number) => void>} animations
  * @property {THREE.MeshStandardMaterial|null} gravelMaterial
+ * @property {THREE.MeshStandardMaterial|null} runoffMaterial  Asphalt run-off (surfaceShader kind 'runoff'); null on gravel/none circuits
  * @property {Array<{index: number, pivot: THREE.Group, panel: THREE.MeshStandardMaterial}>} marshalPosts
  * @property {{from: number, to: number, sign: number}} pitRange
- * @property {Array<{x: number, y: number, z: number, dirX: number, dirZ: number, index: number, side: number}>} floodlights
- * @property {Array<{index: number, lower: number, x: number, z: number}>} crossings
- * @property {Array<{cx: number, cz: number, radius: number, top: number, index: number}>} grandstandBounds
+ * @property {Array<NightLamp>} floodlights
+ * @property {Array<{index: number, lower: number, x: number, z: number, deck: CrossoverDeck|null}>} crossings
+ * @property {Array<{cx: number, cz: number, radius: number, top: number, index: number, ring?: number[][]}>} grandstandBounds
  * @property {THREE.Group} helicopter
  * @property {{from: number, to: number, rowFrom: number, rowTo: number}|null} tunnel
- * @property {Array<{dispose: () => void}>} disposables Ресурси извън обхвата на Game.dispose traverse (Water RT)
+ * @property {Array<{dispose: () => void}>} disposables Ресурси извън обхвата на Game.dispose traverse (trackDressing.js adds the Water RT through mesh.js userData.disposables)
  * @property {(text: string) => void} setGantryText LED таблото на гантрито
+ * @property {OverheadFootprint[]} overheadOccluders Structures a car drives under (gantry, footbridge, crossover girders)
+ * @property {THREE.Mesh|null} rescueGrid Unlit grid boxes for the rescue tier only (visible while the surface tier is R); null on tier P
+ * @property {WallMaterials} wallMaterials The pit wall's materials, for trackside.js (wallMaterialsOf)
+ * @property {SightRecords} sightRecords Where the TV structures stand: sightTags.js builds their sight tags from it
  */
+
+/**
+ * The builders' own placement values for the TV director's structure tags
+ * (W4.4): sightTags.js addSightTags, a lazy chunk, builds the tags and
+ * barrierTopY from them (with the crossings) when the director asks, so none
+ * of that code is in the Game chunk.
+ *
+ * @typedef {object} SightRecords
+ * @property {[number, number, number, Function]} [pitWall] buildPitWallGantry's wallFrom, wallTo, offset and laneY
+ * @property {[number, number, number, number, number, Function]} [pitBuilding] buildPitComplex's garFrom, garTo, frontOffset, backOffset, height and laneY
+ * @property {[ReturnType<typeof pointAt>, number]} [startGantry] buildStartGantry's point and half width
+ * @property {number} [footbridge] buildFootbridge's row
+ */
+
+/**
+ * @typedef {object} CrossoverDeck A crossover deck in plan (centred on the
+ *   upper road's row, `dir` along it) and the upper road's level there.
+ * @property {number} x
+ * @property {number} z
+ * @property {number} dirX
+ * @property {number} dirZ
+ * @property {number} halfAlong
+ * @property {number} halfAcross
+ * @property {number} road
+ */
+
+/**
+ * @typedef {object} WallMaterials
+ * @property {THREE.MeshStandardMaterial} concrete The pit wall's concrete (vertex colours, detail maps on desktop, DoubleSide)
+ * @property {THREE.MeshStandardMaterial} fence    The pit wall's catch fence (fenceMaterial)
+ * @property {THREE.MeshStandardMaterial} steel    Armco: the concrete's flags (so its program) with a galvanised finish
+ */
+
+/**
+ * The plain-mesh wall materials of one decor build. The pit wall (a plain
+ * Mesh on every circuit with a pit complex) links their programs on every
+ * tier, so plain merged meshes on these instances, or on `steel`, which has
+ * the same defines, add no program. Untouched by the tunnel patch. Where the
+ * street fences are guarded (STRUCTURE_GUARD, Monaco) the pit wall's fence
+ * takes their near level and goes to the rail with them on tier R.
+ *
+ * @param {object} opts
+ * @returns {WallMaterials}
+ */
+function wallMaterials(opts) {
+    // Galvanised steel, not chrome: at metalness 0.6 the shaded armco mirrored
+    // the blue sky (ENV-A, W1 review). A partial step: the shade itself reads
+    // navy on desktop, the concrete beside it too (W1 lens), and that is the
+    // shade light's fix (env-art-shade-navy: SHADE-2, step 7 W3).
+    const steel = concreteMaterial(opts, { roughness: 0.5 });
+    steel.metalness = 0.3;
+    const concrete = concreteMaterial(opts, { roughness: 0.7 });
+    steel.color.multiplyScalar(opts.flood.wall);
+    concrete.color.multiplyScalar(opts.flood.wall);
+    const fence = opts.guarded ? streetFenceMaterial(opts, opts.pitFenceLevel) : fenceMaterial(opts);
+    fence.color.multiplyScalar(opts.pitFenceTone);
+
+    return {
+        // In this order: opaque meshes draw by the age of their material.
+        concrete,
+        fence,
+        steel,
+    };
+}
+
+/**
+ * The wall materials of the decor built under `root` (the track group from
+ * buildTrackMeshes, or the decor group itself), for the lazy trackside.js.
+ *
+ * @param {THREE.Object3D} root
+ * @returns {WallMaterials|null}
+ */
+export function wallMaterialsOf(root) {
+    let found = null;
+    root.traverse((object) => {
+        found ??= object.userData.wallMaterials ?? null;
+    });
+
+    return found;
+}
+
+/**
+ * The plan-view footprint of a structure over the track, for CPU tests of the
+ * car against it (cockpit sky/fill, phone shadow casters). Tagged meshes carry
+ * `userData.overheadOccluder = true` and share one footprint object.
+ *
+ * @typedef {object} OverheadFootprint
+ * @property {number} x          Centre, world
+ * @property {number} z
+ * @property {number} dirX       Unit axis of `halfAlong` (the structure's local z)
+ * @property {number} dirZ
+ * @property {number} halfAlong  Half extent along (dirX, dirZ), metres
+ * @property {number} halfAcross Half extent across, metres
+ * @property {number} bottom     World y of the underside
+ * @property {number} top        World y of the top
+ */
+
+/**
+ * Marks meshes as overhead occluders with one shared footprint.
+ *
+ * @param {THREE.Object3D[]} meshes
+ * @param {OverheadFootprint} footprint
+ */
+function markOverhead(meshes, footprint) {
+    for (const mesh of meshes) {
+        mesh.userData.overheadOccluder = true;
+        mesh.userData.overheadFootprint = footprint;
+    }
+}
+
+/**
+ * Unique footprints of every tagged mesh under `root`.
+ *
+ * @param {THREE.Object3D} root
+ * @returns {OverheadFootprint[]}
+ */
+export function overheadFootprints(root) {
+    const found = new Set();
+    root.traverse((object) => {
+        if (object.userData?.overheadOccluder === true && object.userData.overheadFootprint) {
+            found.add(object.userData.overheadFootprint);
+        }
+    });
+
+    return [...found];
+}
+
+/**
+ * Is world (x, z) under the footprint (plan view)?
+ *
+ * @param {OverheadFootprint} footprint
+ * @param {number} x
+ * @param {number} z
+ * @returns {boolean}
+ */
+export function underOverhead(footprint, x, z) {
+    const dx = x - footprint.x;
+    const dz = z - footprint.z;
+    const along = dx * footprint.dirX + dz * footprint.dirZ;
+    const across = dx * footprint.dirZ - dz * footprint.dirX;
+
+    return Math.abs(along) <= footprint.halfAlong && Math.abs(across) <= footprint.halfAcross;
+}
 
 // ── Земя и рамка ─────────────────────────────────────────────────────────
 
@@ -303,7 +556,7 @@ export function buildCircuitDecor(track, circuit, sampler, options = {}) {
  * @param {number} z
  * @returns {number}
  */
-function sampleHeight(sampler, x, z) {
+export function sampleHeight(sampler, x, z) {
     return typeof sampler.heightAt === 'function' ? sampler.heightAt(x, z) : sampler.height(x, z);
 }
 
@@ -312,6 +565,12 @@ function sampleHeight(sampler, x, z) {
  * правилото на тревата (mesh.js: ys − 0.12, спад 0.035 m/m ОТ РЪБА на
  * асфалта, банкинг), отвъд него — теренът. Единственият източник на истина
  * за „стои на земята"; mesh.js го ползва за стълбчетата.
+ *
+ * A street circuit has a short verge (mesh.js STREET_VERGE) wherever
+ * `sampler.streetVerge(i, offset)` says so (buildCircuitDecor's propSampler):
+ * flat for 2.05 m, then a skirt falling 0.465 m/m under the terrain. Props
+ * behind its walls stand on whichever of the two is higher, instead of
+ * floating over the old 8 m verge plane.
  *
  * @param {import('./track.js').Track} track
  * @param {object} sampler
@@ -322,12 +581,17 @@ function sampleHeight(sampler, x, z) {
 export function groundY(track, sampler, i, offset) {
     const half = track.halfWidths[i];
     const abs = Math.abs(offset);
+    const terrain = () => sampleHeight(sampler, track.xs[i] + track.nx[i] * offset, track.zs[i] + track.nz[i] * offset);
 
-    if (abs <= half + RUNOFF_WIDTH) {
-        return track.ys[i] + Y_GRASS - Math.max(0, abs - half) * RUNOFF_DROP - offset * track.bankSlope[i];
+    if (abs > half + RUNOFF_WIDTH) {
+        // mesh.js vergeHeight: the skirt hides a land that falls away under it.
+        const skirt = sampler.overSkirt === true ? track.ys[i] + Y_GRASS - (abs - half) * RUNOFF_DROP - (abs - half - RUNOFF_WIDTH) * SKIRT_SLOPE - offset * track.bankSlope[i] : -Infinity;
+
+        return Math.max(terrain(), skirt - BARRIER_SUNK);
     }
+    const verge = track.ys[i] + Y_GRASS - Math.max(0, abs - half) * RUNOFF_DROP - offset * track.bankSlope[i];
 
-    return sampleHeight(sampler, track.xs[i] + track.nx[i] * offset, track.zs[i] + track.nz[i] * offset);
+    return abs > half + 2.05 && sampler.streetVerge?.(i, offset) ? Math.max(verge - 0.465 * (abs - half - 2.05), terrain()) : verge;
 }
 
 /**
@@ -359,7 +623,7 @@ export function groundYAt(track, sampler, meters, offset) {
  * @param {number} meters Може да е отрицателно (преди старта)
  * @returns {{x: number, y: number, z: number, tx: number, tz: number, nx: number, nz: number, i: number}}
  */
-function pointAt(track, meters) {
+export function pointAt(track, meters) {
     const { xs, ys, zs, tx, tz, nx, nz, spacing, count } = track;
     const steps = meters / spacing;
     const base = Math.floor(steps);
@@ -621,33 +885,25 @@ export function wallGeometry(track, rowFrom, rowTo, offsetFn, height, colorTop, 
  * Четириъгълник от четири световни точки (обхождани по контура), със същите
  * атрибути като лентите — за крайни стени и капаци, които се сливат с тях.
  *
+ * Any multiple of four corners makes that many quads in one geometry.
+ *
  * @param {Array<[number, number, number]>} corners
  * @param {number} color
  * @returns {THREE.BufferGeometry}
  */
 function quadGeometry(corners, color) {
-    const positions = new Float32Array(12);
-    const colors = new Float32Array(12);
-    const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
-    const c = new THREE.Color(color);
-    for (let k = 0; k < 4; k++) {
-        positions[k * 3] = corners[k][0];
-        positions[k * 3 + 1] = corners[k][1];
-        positions[k * 3 + 2] = corners[k][2];
-        colors[k * 3] = c.r;
-        colors[k * 3 + 1] = c.g;
-        colors[k * 3 + 2] = c.b;
-    }
+    const n = corners.length;
+    const c = new THREE.Color(color).toArray();
 
     return assembleGeometry(
         new THREE.BufferGeometry(),
-        positions,
-        uvs,
-        colors,
-        new Float32Array(4),
-        new Float32Array(4),
-        new Float32Array(4),
-        new Uint32Array([0, 1, 2, 0, 2, 3])
+        new Float32Array(corners.flat()),
+        new Float32Array(n * 2).map((v, k) => [0, 0, 1, 0, 1, 1, 0, 1][k % 8]),
+        new Float32Array(n * 3).map((v, k) => c[k % 3]),
+        new Float32Array(n),
+        new Float32Array(n),
+        new Float32Array(n),
+        new Uint32Array(n * 1.5).map((v, k) => [0, 1, 2, 0, 2, 3][k % 6] + 4 * Math.floor(k / 6))
     );
 }
 
@@ -669,6 +925,86 @@ function chunkRows(rowFrom, rowTo) {
 }
 
 /**
+ * three r180 WebGLRenderer.setProgram tests `object.colorTexture` against
+ * null, but BatchedMesh keeps it in `_colorsTexture`: undefined !== null
+ * re-ran the program selection on every draw of every BatchedMesh (U-QA
+ * program churn: 6 re-evaluations a frame, ≈28 KB of garbage). The getter
+ * gives the renderer the field it reads. Idempotent.
+ *
+ * @template {THREE.BatchedMesh} T
+ * @param {T} mesh
+ * @returns {T}
+ */
+export function fixBatchColorTexture(mesh) {
+    if (!Object.prototype.hasOwnProperty.call(mesh, 'colorTexture')) {
+        Object.defineProperty(mesh, 'colorTexture', { configurable: true, get() { return this._colorsTexture; } });
+    }
+    return mesh;
+}
+
+/**
+ * three r180 WebGLShadowMap draws every caster without a customDepthMaterial
+ * with ONE shared MeshDepthMaterial, whose program depends on the caster's
+ * kind (plain, InstancedMesh, instance colours/morphs, BatchedMesh, batch
+ * colours). WebGLRenderer.setProgram re-runs the program selection
+ * (getParameters + getProgramCacheKey + a fresh uniform list, ≈4 KB of
+ * garbage) whenever two consecutive casters differ in kind: 7 times per CSM
+ * cascade at Monza, 14 a frame on desktop. One depth material per kind keeps
+ * every selection cached; the shared one is left to the plain meshes.
+ *
+ * A caster whose material needs three's own per-material depth variant
+ * (alpha cut-out, displacement, clip planes, alpha to coverage) is skipped:
+ * a customDepthMaterial would replace that variant. Same settings as three's
+ * default (RGBADepthPacking), so the shadow maps do not change.
+ *
+ * @param {THREE.Object3D} root Built once per circuit (buildTrackMeshes)
+ * @returns {THREE.MeshDepthMaterial[]} The materials handed out, for dispose
+ */
+export function separateShadowDepthKinds(root) {
+    const byKind = new Map();
+    root.traverse((object) => {
+        if (!(object.isInstancedMesh || object.isBatchedMesh) || object.customDepthMaterial !== undefined) {
+            return;
+        }
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        if (materials.some(needsOwnDepthVariant)) {
+            return;
+        }
+        const kind = object.isBatchedMesh
+            ? `batched${object._colorsTexture ? '-colour' : ''}`
+            : `instanced${object.instanceColor ? '-colour' : ''}${object.morphTexture ? '-morph' : ''}`;
+        let depth = byKind.get(kind);
+        if (!depth) {
+            depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+            depth.name = `shadow-depth-${kind}`;
+            byKind.set(kind, depth);
+        }
+        object.customDepthMaterial = depth;
+    });
+
+    return [...byKind.values()];
+}
+
+/**
+ * WebGLShadowMap.getDepthMaterial's test for a per-material depth variant.
+ *
+ * @param {THREE.Material|undefined} material
+ * @returns {boolean}
+ */
+function needsOwnDepthVariant(material) {
+    if (!material) {
+        return false;
+    }
+    return (
+        (material.clipShadows === true && Array.isArray(material.clippingPlanes) && material.clippingPlanes.length !== 0) ||
+        Boolean(material.displacementMap && material.displacementScale !== 0) ||
+        Boolean(material.alphaMap && material.alphaTest > 0) ||
+        Boolean(material.map && material.alphaTest > 0) ||
+        material.alphaToCoverage === true
+    );
+}
+
+/**
  * Няколко световни геометрии → ЕДИН BatchedMesh с per-object frustum culling
  * (един draw call; сенчестият pass и камерата виждат само парчетата в кадър).
  * Капацитетите се смятат от подадените парчета; те се dispose-ват след
@@ -687,7 +1023,7 @@ export function batchChunks(geometries, material, flags = {}) {
         indices += geometry.index ? geometry.index.count : 0;
     }
 
-    const mesh = new THREE.BatchedMesh(geometries.length, Math.max(3, vertices), Math.max(3, indices), material);
+    const mesh = fixBatchColorTexture(new THREE.BatchedMesh(geometries.length, Math.max(3, vertices), Math.max(3, indices), material));
     // Без сортиране: парчетата са непрозрачни и статични — сортирането е
     // само CPU време по кадър.
     mesh.sortObjects = false;
@@ -705,8 +1041,327 @@ export function batchChunks(geometries, material, flags = {}) {
 
 // ── Огради, фигури, знамена (общи с mesh.js) ─────────────────────────────
 
+/**
+ * RB-FLASH structures guard (step 7 W3a, STR): what the street circuits'
+ * barriers may put in front of the camera.
+ *
+ * WHY: the flash meter (scripts/game/lib/flash-meter.mjs) counts a window
+ * when a quarter of its pixels change luminance in the same direction
+ * within three frames. A dark post close to the camera fills that quarter
+ * as it sweeps across, so every post the camera passes is one flash, and a
+ * row of them flashes at the camera's speed over their spacing. On the
+ * strong PC (W3a BASE, fixed meter) the street walls' 12 cm square posts at
+ * every 4 m row read 10-14 transitions a second at Monaco 950-1150 (down
+ * gaps 4.0-4.6 m at 22 m/s) and up to 32 on Baku's straights, against a
+ * limit of 6; the painted 23 cm post in the fence texture every 6 m is the
+ * same kind of source. A 6 cm round tube stays under the quarter down to
+ * about a metre from the chase camera, and every other row halves the rate
+ * of what is left. The diamond mesh 1-3 m from the camera flashes the same
+ * way, so the street fences carry their own mip chain whose base level (the
+ * one the GPU samples near the camera) draws the mesh faint or not at all.
+ * Build-time data only: every tier inherits it and no program changes (a
+ * cylinder on the posts' material is the same program as the box, and a
+ * texture is a uniform). The lab measured the pieces against W2's walls one
+ * street circuit at a time (STR-2), so they go only where they read better.
+ */
+export const STRUCTURE_GUARD = Object.freeze({
+    /**
+     * The street circuits whose walls take the pieces below. Every other
+     * street circuit keeps W2's walls as they were: a 12 cm square post on
+     * every row, the painted-post fence texture all fences share, nothing
+     * for tier R to switch. On Jeddah and Las Vegas neither near level
+     * passed A1 against W2's fence in the lab; on Marina Bay every level read
+     * the same as W2's, so the fence is no measured source there and the
+     * guard does not act (LD-A23 X6). Baku came in step 7 W6, together with
+     * the band of glass on its houses (facades.js): its posts and its punched
+     * windows flashed, not its wire. From 3 m beside the wall a 12 cm box every
+     * 4 m covers 13 % of the fence ten metres ahead, a tube every 8 m 3 %.
+     * Marina Bay with them (tubes, whole mesh) read 6 on television at 4,500 m
+     * instead of 4 (24.12.2026): it keeps its boxes.
+     */
+    streetGuardCircuits: Object.freeze(['monaco', 'baku']),
+    /** Street catch-fence posts: round tubes this wide (m), was a 12 cm square. */
+    streetPoleWidth: 0.06,
+    /** A street post on every this many rows (4 m rows: one per 8 m), was every row. */
+    streetPoleEvery: 2,
+    /** The street fences' texture paints no post (the tubes are the posts); pit and corner fences keep theirs. */
+    streetFencePosts: false,
+    /**
+     * The Low preset has no speed blur: there the pit fence's pale painted posts passed the dark lane one by one, seven
+     * times a second at 290 km/h (Silverstone's line: 10 changes at one start of three). The share of light they keep.
+     */
+    pitFenceOnLow: Object.freeze({ silverstone: 0.5 }),
+    /**
+     * The street fences' near level (streetFenceLevel): 'empty' paints only
+     * the top rail on the texture's base level, so the mesh fades out where
+     * it is close enough to flash; 'faint' paints the strands there at
+     * streetFenceFaintAlpha, which keeps the fence in a zoomed TV shot (where
+     * the screen, not the distance, picks the level). `circuits` (slug →
+     * level) and `segments` (slug → [{from, to, level}], lap metres) take the
+     * other level where the lab reads it better against today's fence; both
+     * name streetGuardCircuits only. 'mesh' keeps the strands whole on every
+     * level: today's fence without the painted post.
+     */
+    streetFenceNear: Object.freeze({ level: 'empty', circuits: Object.freeze({ baku: 'mesh' }), segments: Object.freeze({}) }),
+    /** The strands' alpha on the 'faint' base level: under the meter's luminance step, over alphaTest (0.2), so they never pop. */
+    streetFenceFaintAlpha: 0.3,
+    /**
+     * FIX-STR-MCF (INT-a S4, LD-A53 item 2): lap-metre segments (from <= m < to, a quad by its first row) where a
+     * guarded circuit's street fences draw another level than the near level, by build (streetFenceBuildLevel).
+     * `phone` is lever (i): a phone build draws tier R's own chain ('rail', the rail on every mip level) over
+     * Monaco 950-1150 (mcf). There the fence's mesh on its mip levels >= 1, at mid-distance as the view turns, read 7
+     * on 30 fps phones (F1's cell, w41/w42 at g 1,061-1,083 m), and the rail-only fence read 0-1 (STR-2's level B).
+     * Rail-only unmasks the hoardings behind it, so it is read only with FIX-HRD-MCF (hoardings.js NEAR_BAND_BOARDS).
+     * `desktop` is lever (ii): every other build draws 'sparse' over the same segment, the base level rail only (as
+     * 'empty') and the mesh on its mip levels >= 1 at streetFenceSparsePitch times the strands' pitch, so the moving
+     * mesh covers half as much of a window (an alpha grade is no lever: alpha-to-coverage draws it at full darkness).
+     * The kit reads desktops at 60 fps, where F1's cell reads 0; a desktop below 60 fps reaches its 3-frame window.
+     * Along the harbour Monaco's desktops draw 'faint' (step 7 W7): the empty near level let the wire end in loose
+     * threads in the middle of a field. Before 950 m and past 2,400 m it read over (chase 500: 7, television 2,500: 6).
+     * Baku's whole strands (streetFenceNear) pass a metre from the helmet into the corner at 1,360 m: 8 changes a second there.
+     */
+    streetFenceSegments: Object.freeze({
+        phone: Object.freeze({
+            monaco: Object.freeze([
+                // The mouths of the pit lane, closed since W7N: from the cockpit their wire read a flash more.
+                Object.freeze({ from: 84, to: 136, level: 'rail' }),
+                Object.freeze({ from: 950, to: 1150, level: 'rail' }),
+            ]),
+        }),
+        desktop: Object.freeze({
+            baku: Object.freeze([Object.freeze({ from: 1364, to: 1412, level: 'faint' })]),
+            monaco: Object.freeze([
+                Object.freeze({ from: 950, to: 1150, level: 'sparse' }),
+                Object.freeze({ from: 1150, to: 2400, level: 'faint' }),
+            ]),
+        }),
+    }),
+    /** The 'sparse' level's strand pitch on mip levels >= 1, against the mesh's 32 px (on the 256 px level): every second strand. */
+    streetFenceSparsePitch: 2,
+    /**
+     * FIX-STR-MCF lever (iii): under „Без мигащи ефекти“ the street fences of these lap-metre segments (from <= m < to,
+     * a quad by its first row) draw tier R's own chain on every build (setFlickerSafeStructures; STR-2's level B, inside
+     * mcf only). With the toggle F1's cell still read 6-7 against R4 <= 4. Level B lost in STR-2 only to the hoardings
+     * it unmasked, which FIX-HRD-MCF calms, so it is read after FIX-HRD-MCF.
+     */
+    streetFenceUnderToggle: Object.freeze({ monaco: Object.freeze([Object.freeze({ from: 950, to: 1150 })]) }),
+});
+
+/**
+ * The street fences' near level at lap metres `metres` of circuit `slug`: a
+ * segment (from <= metres < to) wins over its circuit, a circuit over the
+ * table's `level`.
+ *
+ * @param {{level: string, circuits: Object<string, string>, segments: Object<string, Array<{from: number, to: number, level: string}>>}} table
+ * @param {string} slug
+ * @param {number} metres
+ * @returns {string} 'empty' | 'faint'
+ */
+export function streetFenceLevel(table, slug, metres) {
+    const segment = table.segments[slug]?.find((s) => metres >= s.from && metres < s.to);
+
+    return segment?.level ?? table.circuits[slug] ?? table.level;
+}
+
+/**
+ * A guarded street fence quad's level on one build (FIX-STR-MCF): a segment of
+ * guard.streetFenceSegments for the build's device (`phone` on a phone build,
+ * `desktop` on any other) wins over the near level (streetFenceLevel).
+ *
+ * @param {object} guard STRUCTURE_GUARD, or a table of its shape
+ * @param {string} slug
+ * @param {number} metres
+ * @param {boolean} phone opts.lowPower
+ * @returns {string} 'empty' | 'faint' | 'rail' | …
+ */
+export function streetFenceBuildLevel(guard, slug, metres, phone) {
+    const segment = guard.streetFenceSegments[phone ? 'phone' : 'desktop']?.[slug]?.find((s) => metres >= s.from && metres < s.to);
+
+    return segment?.level ?? streetFenceLevel(guard.streetFenceNear, slug, metres);
+}
+
+/**
+ * The batch key of a guarded street fence quad on one build: its level
+ * (streetFenceBuildLevel), with '~toggle' where guard.streetFenceUnderToggle
+ * draws tier R's chain under „Без мигащи ефекти“ (FIX-STR-MCF lever (iii)),
+ * so those quads get their own material for setFlickerSafeStructures.
+ *
+ * @param {object} guard STRUCTURE_GUARD, or a table of its shape
+ * @param {string} slug
+ * @param {number} metres
+ * @param {boolean} phone opts.lowPower
+ * @returns {string} e.g. 'empty', 'rail~toggle', 'sparse~toggle'
+ */
+export function streetFenceKey(guard, slug, metres, phone) {
+    const level = streetFenceBuildLevel(guard, slug, metres, phone);
+    const toggle = guard.streetFenceUnderToggle?.[slug]?.some((s) => metres >= s.from && metres < s.to) === true;
+
+    return toggle ? `${level}~toggle` : level;
+}
+
+/**
+ * Rows rowFrom..rowTo of a strip (its quads rowFrom..rowTo-1) cut into runs
+ * of one level, in order; a quad takes the level at its first row.
+ *
+ * @param {(row: number) => string} levelAt
+ * @param {number} rowFrom
+ * @param {number} rowTo
+ * @returns {Array<{level: string, from: number, to: number}>} Rows from..to of each run (ends shared)
+ */
+export function streetFenceRuns(levelAt, rowFrom, rowTo) {
+    const runs = [];
+    for (let row = rowFrom; row < rowTo; row++) {
+        const level = levelAt(row);
+        const last = runs[runs.length - 1];
+        if (last?.level === level) {
+            last.to = row + 1;
+        } else {
+            runs.push({ level, from: row, to: row + 1 });
+        }
+    }
+
+    return runs;
+}
+
+/**
+ * „Без мигащи ефекти“ for the structures (the guard's toggle level, LD-3 (b)):
+ * every lit sign that carries userData.flickerSafeIntensity = [default, safe]
+ * (the Strip neon, trackDressing.js) drops to its safe emissive intensity,
+ * the street fences of STRUCTURE_GUARD.streetFenceUnderToggle take tier
+ * R's rail-only texture (FIX-STR-MCF lever (iii)), and the hoardings of
+ * hoardings.js TOGGLE_PANEL_BOARDS show the plain panel. A uniform value or
+ * an instance's visibility each: nothing recompiles, every tier the same.
+ * The state stays on the root (userData.structuresFlickerSafe), so a sign
+ * attached later (the dressing chunk) starts in it. Works with and without
+ * visualsV2, on any root holding the decor (Game's trackGroup).
+ *
+ * WHY not the street fences' posts: hidden under the toggle they unmasked
+ * Monaco's kerb at 1000-1040 m, so the toggle read higher than the default
+ * there (step 7 W3a STR review, LD-A16: the toggle never raises a reading).
+ * The rail-only mesh under the toggle (STR-2's level B) read higher on
+ * Monaco's phones only through the hoardings it unmasked; with FIX-HRD-MCF's
+ * near-band boards it returns inside mcf only, by its segment table.
+ *
+ * @param {THREE.Object3D} root
+ * @param {boolean} flickerSafe
+ * @returns {number} How many signs, street fences and board runs were switched
+ */
+export function setFlickerSafeStructures(root, flickerSafe) {
+    const on = flickerSafe === true;
+    root.userData.structuresFlickerSafe = on;
+    let count = 0;
+    root.traverse((object) => {
+        const intensity = object.userData.flickerSafeIntensity;
+        if (intensity && object.material) {
+            object.material.emissiveIntensity = intensity[on ? 1 : 0];
+            count++;
+        }
+        const fence = streetFences.get(object.material);
+        if (fence?.underToggle) {
+            fence.flickerSafe = on;
+            count += syncStreetFence(object.material, fence);
+        }
+        count += showBoards(object, !on, 'toggle') + showBoards(object, on, 'twin');
+    });
+    return count;
+}
+
+/**
+ * Tier R for the structures (LD-A3 step 3, the R-only fallback): the street
+ * fences of STRUCTURE_GUARD.streetGuardCircuits draw only their top rail, on
+ * every mip level, so their mesh never reaches the camera; the posts, the
+ * rail and the wall stay; the hoardings' near-band boards (hoardings.js
+ * NEAR_BAND_BOARDS, FIX-HRD-MCF) are not drawn. A build on R starts so
+ * (buildCircuitDecor); Game.setQuality calls this with the resolved tier, so
+ * a drop to R mid-session gets it too and leaving R brings each fence's own
+ * level back (a 'rail' segment stays rail) and the boards. A texture swap and
+ * an instance's visibility only: R's programs and shader text stay. W2's
+ * walls have nothing to switch.
+ *
+ * @param {THREE.Object3D} root
+ * @param {boolean} rescue
+ * @returns {number} How many street fences changed texture and near-band board runs changed visibility
+ */
+export function setRescueStructures(root, rescue) {
+    const on = rescue === true;
+    let count = 0;
+    root.traverse((object) => {
+        const fence = streetFences.get(object.material);
+        if (fence) {
+            fence.rescue = on;
+            count += syncStreetFence(object.material, fence);
+        }
+        count += showBoards(object, !on, 'near');
+    });
+    return count;
+}
+
+/**
+ * Shows or hides runs of boards: the near-band ones on tier R (FIX-HRD-MCF,
+ * LD-A3 step 3), and under the toggle the runs of TOGGLE_PANEL_BOARDS against
+ * their plain twins. Instance visibility only.
+ *
+ * @param {THREE.Object3D} object The hoardings BatchedMesh (any other object has nothing to switch)
+ * @param {boolean} visible
+ * @param {'near'|'toggle'|'twin'} which A list of its userData.boards (hoardings.js)
+ * @returns {number} How many runs changed visibility
+ */
+function showBoards(object, visible, which) {
+    let count = 0;
+    for (const id of object.userData.boards?.[which] ?? []) {
+        if (object.getVisibleAt(id) !== visible) {
+            object.setVisibleAt(id, visible);
+            count++;
+        }
+    }
+    return count;
+}
+
+/**
+ * The texture a street fence's state asks for: the rail only on tier R, and
+ * under the toggle on a fence STRUCTURE_GUARD.streetFenceUnderToggle names;
+ * its near level otherwise. Each is built on first use, so a session that
+ * never reaches tier R or the toggle never draws the rail-only canvases unless
+ * a fence's own level is 'rail' (STRUCTURE_GUARD.streetFenceSegments), and
+ * one built on R never draws the near level's.
+ *
+ * @param {{level: string, near: THREE.Texture|null, rail: THREE.Texture|null, maxAniso: number, rescue: boolean, underToggle: boolean, flickerSafe: boolean}} fence
+ * @returns {THREE.CanvasTexture}
+ */
+function streetFenceMap(fence) {
+    const kind = fence.rescue || (fence.underToggle && fence.flickerSafe) ? 'rail' : 'near';
+    if (!fence[kind]) {
+        fence[kind] = streetFenceTexture(kind === 'rail' ? 'rail' : fence.level);
+        fence[kind].anisotropy = Math.max(fence[kind].anisotropy, fence.maxAniso);
+    }
+
+    return fence[kind];
+}
+
+/**
+ * Puts a street fence on the texture its state asks for (streetFenceMap).
+ *
+ * @param {THREE.MeshStandardMaterial} material
+ * @param {object} fence streetFences' entry
+ * @returns {number} 1 when the texture changed, else 0
+ */
+function syncStreetFence(material, fence) {
+    const map = streetFenceMap(fence);
+    if (material.map === map) {
+        return 0;
+    }
+    material.map = map;
+    return 1;
+}
+
 /** Кеширана текстура на мрежата (една за сесията; three я качва наново след dispose). */
 let fenceTexture = null;
+
+/** The street fences' textures (streetFenceTexture), each a singleton built on first use. */
+const streetFenceTextures = { empty: null, faint: null, mesh: null, rail: null, sparse: null };
+
+/** Every guarded street fence material's two textures and its tier R and toggle state (setRescueStructures, setFlickerSafeStructures). */
+const streetFences = new WeakMap();
 
 /**
  * Защитна ограда (catch fence): полупрозрачна мрежа върху лента от стена.
@@ -719,11 +1374,12 @@ let fenceTexture = null;
  * @param {number|((row: number, i: number) => number)} offsetFn
  * @param {number} bottom Долен ръб над основата
  * @param {number} top Горен ръб над основата
- * @param {{maxAniso?: number, groundFn?: ((row: number, i: number, offset: number) => number)|null}} [options]
+ * @param {{maxAniso?: number, groundFn?: ((row: number, i: number, offset: number) => number)|null, material?: THREE.Material}} [options]
+ *        material: an existing fence material to share (the pit wall's, WallMaterials.fence)
  * @returns {THREE.Mesh}
  */
 export function fenceMesh(track, rowFrom, rowTo, offsetFn, bottom, top, options = {}) {
-    const mesh = new THREE.Mesh(fenceGeometry(track, rowFrom, rowTo, offsetFn, bottom, top, options.groundFn ?? null), fenceMaterial(options));
+    const mesh = new THREE.Mesh(fenceGeometry(track, rowFrom, rowTo, offsetFn, bottom, top, options.groundFn ?? null), options.material ?? fenceMaterial(options));
     mesh.receiveShadow = true;
 
     return mesh;
@@ -743,20 +1399,39 @@ function fenceGeometry(track, rowFrom, rowTo, offsetFn, bottom, top, groundFn) {
  * рендерират с MSAA от вълна 0). Не хвърля сянка — жиците са под texel.
  *
  * @param {{maxAniso?: number}} [options]
+ * @param {THREE.Texture} [texture] A street fence's own (streetFenceMaterial); every other fence shares makeFenceTexture's
  * @returns {THREE.MeshStandardMaterial}
  */
-function fenceMaterial(options = {}) {
-    const texture = makeFenceTexture();
+function fenceMaterial(options = {}, texture = makeFenceTexture()) {
     texture.anisotropy = Math.max(texture.anisotropy, options.maxAniso ?? 1);
 
     return new THREE.MeshStandardMaterial({
         map: texture,
+        color: new THREE.Color().setScalar(options.flood?.fence ?? 1),
         alphaTest: 0.2,
         alphaToCoverage: true,
         side: THREE.DoubleSide,
         metalness: 0.4,
         roughness: 0.6,
     });
+}
+
+/**
+ * A guarded street fence's material (STRUCTURE_GUARD): its level's texture,
+ * or the rail-only one in a build for tier R. Its state goes into
+ * streetFences, for the tier R switch and the toggle.
+ *
+ * @param {object} opts buildCircuitDecor's
+ * @param {string} key streetFenceKey's: 'empty' | 'faint' | 'rail' | 'sparse', with '~toggle' under streetFenceUnderToggle
+ * @returns {THREE.MeshStandardMaterial}
+ */
+function streetFenceMaterial(opts, key) {
+    const [level, mark] = key.split('~');
+    const fence = { level, near: null, rail: null, maxAniso: opts.maxAniso ?? 1, rescue: opts.rescue === true, underToggle: mark === 'toggle', flickerSafe: false };
+    const material = fenceMaterial(opts, streetFenceMap(fence));
+    streetFences.set(material, fence);
+
+    return material;
 }
 
 /**
@@ -771,38 +1446,101 @@ function makeFenceTexture() {
         return fenceTexture;
     }
 
-    const size = 256;
+    fenceTexture = new THREE.CanvasTexture(fenceCanvas(256, true, true));
+    fenceTexture.wrapS = THREE.RepeatWrapping;
+    fenceTexture.wrapT = THREE.ClampToEdgeWrapping;
+
+    return fenceTexture;
+}
+
+/**
+ * The guarded street fences' textures: the painted post only with
+ * STRUCTURE_GUARD.streetFencePosts (false: the tubes are the posts) and
+ * their own mip chain, so the mesh near the camera changes with no shader.
+ * The GPU samples level 0 where a texel covers a pixel or more, i.e. near
+ * the chase camera; from level 1 on (a texel under half a pixel: past ~17 m
+ * at the edge of a 1440 px, 88° chase view, ~9 m at its centre) the mesh is
+ * the one every fence shows, drawn at that level's scale, and trilinear
+ * filtering blends the two (the same strands, so nothing moves). 'empty'
+ * paints only the rail on level 0, 'faint' the strands at
+ * STRUCTURE_GUARD.streetFenceFaintAlpha, 'rail' (tier R, and a 'rail'
+ * segment of STRUCTURE_GUARD.streetFenceSegments) only the rail on every
+ * level, 'sparse' only the rail on level 0 and from level 1 on the mesh at
+ * STRUCTURE_GUARD.streetFenceSparsePitch times its pitch, 'mesh' the whole
+ * mesh on every level. Texture data only: the same program on every tier.
+ *
+ * @param {string} kind 'empty' | 'faint' | 'mesh' | 'rail' | 'sparse'
+ * @returns {THREE.CanvasTexture}
+ */
+function streetFenceTexture(kind) {
+    if (streetFenceTextures[kind]) {
+        return streetFenceTextures[kind];
+    }
+
+    const posts = STRUCTURE_GUARD.streetFencePosts;
+    const levels = [];
+    for (let size = 256; size >= 1; size >>= 1) {
+        const near = size === 256;
+        levels.push(kind === 'rail' || (near && (kind === 'empty' || kind === 'sparse'))
+            ? fenceCanvas(size, posts, false)
+            : fenceCanvas(size, posts, true, near && kind === 'faint' ? STRUCTURE_GUARD.streetFenceFaintAlpha : 0.95, kind === 'sparse' ? STRUCTURE_GUARD.streetFenceSparsePitch : 1));
+    }
+    const texture = new THREE.CanvasTexture(levels[0]);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.mipmaps = levels;
+    streetFenceTextures[kind] = texture;
+
+    return texture;
+}
+
+/**
+ * One level of a fence texture: the mesh's two sets of diagonals (3 px at a
+ * 32 px pitch on the 256 px level, scaled with the level), the post at the
+ * repeat's edge and the top rail.
+ *
+ * @param {number} size
+ * @param {boolean} posts
+ * @param {boolean} mesh
+ * @param {number} [alpha] The strands' alpha
+ * @param {number} [spread] The strands' pitch against 32 px (2: every second strand; 256 / 64 still tiles)
+ * @returns {HTMLCanvasElement}
+ */
+function fenceCanvas(size, posts, mesh, alpha = 0.95, spread = 1) {
+    const scale = size / 256;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
 
     ctx.clearRect(0, 0, size, size);
-    ctx.strokeStyle = 'rgba(70, 74, 80, 0.95)';
-    ctx.lineWidth = 3;
+    if (mesh) {
+        ctx.strokeStyle = `rgba(70, 74, 80, ${alpha})`;
+        ctx.lineWidth = 3 * scale;
 
-    // Ромбовидна мрежа: два комплекта диагонали.
-    for (let d = -size; d < size * 2; d += 32) {
-        ctx.beginPath();
-        ctx.moveTo(d, 0);
-        ctx.lineTo(d + size, size);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(d + size, 0);
-        ctx.lineTo(d, size);
-        ctx.stroke();
+        // Ромбовидна мрежа: два комплекта диагонали.
+        const pitch = 32 * scale * spread;
+        for (let d = -size; d < size * 2; d += pitch) {
+            ctx.beginPath();
+            ctx.moveTo(d, 0);
+            ctx.lineTo(d + size, size);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(d + size, 0);
+            ctx.lineTo(d, size);
+            ctx.stroke();
+        }
     }
 
     // Стълб и горна греда.
     ctx.fillStyle = 'rgba(52, 56, 62, 1)';
-    ctx.fillRect(0, 0, 10, size);
-    ctx.fillRect(0, 0, size, 9);
+    if (posts) {
+        ctx.fillRect(0, 0, 10 * scale, size);
+    }
+    // Fractional below 1 px: the canvas covers it partly, as a box-filtered mip would.
+    ctx.fillRect(0, 0, size, 9 * scale);
 
-    fenceTexture = new THREE.CanvasTexture(canvas);
-    fenceTexture.wrapS = THREE.RepeatWrapping;
-    fenceTexture.wrapT = THREE.ClampToEdgeWrapping;
-
-    return fenceTexture;
+    return canvas;
 }
 
 /**
@@ -845,15 +1583,17 @@ export function makeFigureGeometry(suitColor, headColor = 0xe0a884, legColor = 0
  * FLAG_UNIFORMS.uTime. Приема текстура или цвят; vertexColors при нужда.
  *
  * @param {THREE.Texture|number|null} mapOrColor
- * @param {{width?: number, vertexColors?: boolean, side?: number, phase?: number}} [options]
+ * @param {{width?: number, vertexColors?: boolean, side?: number, phase?: number, phone?: boolean}} [options]
+ *        phone: tier P draws every cloth with one program, which has a map and vertex
+ *        colours, so the cloth's geometry needs a color attribute
  * @returns {THREE.MeshStandardMaterial}
  */
 export function makeFlagMaterial(mapOrColor, options = {}) {
     const isTexture = mapOrColor !== null && typeof mapOrColor === 'object' && mapOrColor.isTexture === true;
     const material = new THREE.MeshStandardMaterial({
-        map: isTexture ? mapOrColor : null,
+        map: isTexture ? mapOrColor : options.phone ? WHITE_TEXEL : null,
         color: isTexture || mapOrColor === null ? 0xffffff : mapOrColor,
-        vertexColors: options.vertexColors === true,
+        vertexColors: options.vertexColors === true || options.phone === true,
         side: options.side ?? THREE.DoubleSide,
         roughness: 0.9,
         metalness: 0,
@@ -905,7 +1645,7 @@ function clothGeometry(width, height) {
  * @param {THREE.BufferGeometry} geometry
  * @param {number} color
  */
-function paintGeometryFlat(geometry, color) {
+export function paintGeometryFlat(geometry, color) {
     const c = new THREE.Color(color);
     const n = geometry.attributes.position.count;
     const colors = new Float32Array(n * 3);
@@ -946,7 +1686,7 @@ function placedCopy(geometry, x, y, z, yaw) {
  * @param {number} count
  * @param {boolean} castShadow
  */
-function finishInstanced(mesh, count, castShadow) {
+export function finishInstanced(mesh, count, castShadow) {
     mesh.count = count;
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) {
@@ -974,11 +1714,101 @@ function concreteMaterial(opts, extra = {}) {
     });
     if (opts.detail) {
         material.normalMap = opts.detail.normalMap;
-        material.normalScale.set(0.35, 0.35);
+        // Faint pores only: at 0.35 the noise read as lumpy snow on the walls.
+        material.normalScale.set(0.12, 0.12);
         material.roughnessMap = opts.detail.roughnessMap;
     }
 
     return material;
+}
+
+/**
+ * A concrete barrier: the wall ribbon in the concrete tones plus a dark joint
+ * every WALL_SEGMENT metres on its track side (Jersey-barrier segments). The
+ * joints are 6 cm quads 3 cm in front of the face, in the same geometry: no
+ * texture, so the phone and rescue tiers show them with no new program. 3 cm
+ * resolves in the depth buffer from the onboard near plane out to ~150 m,
+ * where a joint is sub-pixel anyway. Joints at lap metres in
+ * [rowFrom, rowTo)·spacing, so chunks sharing a boundary row never double one;
+ * each carries its lap metres (aAlong) for the tunnel's openness patch.
+ *
+ * The joints are written straight into the wall's grown arrays, normals
+ * included (a joint is flat: along × up), with no per-joint object: a street
+ * circuit has about 4,000 of them, and building each as a geometry and
+ * merging made the street decor build 15-60× slower than the plain walls.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {number} rowFrom
+ * @param {number} rowTo
+ * @param {number|((row: number, i: number) => number)} offsetFn Signed; the track is at offset 0
+ * @param {number} height
+ * @param {((row: number, i: number, offset: number) => number)|null} [groundFn]
+ * @returns {THREE.BufferGeometry}
+ */
+export function concreteWallGeometry(track, rowFrom, rowTo, offsetFn, height, groundFn = null) {
+    const { xs, zs, count, spacing } = track;
+    const wall = wallGeometry(track, rowFrom, rowTo, offsetFn, height, DECOR.pitWallTop, DECOR.pitWallBottom, -0.35, { uvTile: 2, groundFn });
+    const first = Math.ceil((rowFrom * spacing) / WALL_SEGMENT);
+    const n = Math.max(0, Math.ceil((rowTo * spacing) / WALL_SEGMENT) - first);
+
+    // Every wall attribute grown by four vertices a joint.
+    const geometry = new THREE.BufferGeometry();
+    const grown = {};
+    for (const name in wall.attributes) {
+        const { array, itemSize } = wall.attributes[name];
+        geometry.setAttribute(name, new THREE.BufferAttribute((grown[name] = new Float32Array(array.length + 4 * n * itemSize)), itemSize));
+        grown[name].set(array);
+    }
+    const { position: p, normal, uv, color, aAlong } = grown;
+    const index = new Uint32Array(wall.index.count + 6 * n);
+    index.set(wall.index.array);
+    const shade = new THREE.Color(DECOR.wallJoint).toArray();
+
+    for (let k = 0, v = wall.attributes.position.count, t = wall.index.count; k < n; k++, v += 4, t += 6) {
+        const m = (first + k) * WALL_SEGMENT;
+        const r = Math.floor(m / spacing) - rowFrom;
+        const f = m / spacing - rowFrom - r;
+        const i = (((r + rowFrom) % count) + count) % count;
+        // wallGeometry's vertices: row r's bottom (buried) and top edge, then row r + 1's.
+        const o = r * 6;
+        const dx = p[o + 6] - p[o];
+        const dz = p[o + 8] - p[o + 2];
+        const x = p[o] + dx * f;
+        const z = p[o + 2] + dz * f;
+        const bottom = p[o + 1] + (p[o + 7] - p[o + 1]) * f;
+        const top = p[o + 4] + (p[o + 10] - p[o + 4]) * f;
+        // 3 cm towards the centreline, ±3 cm along the wall. (Math.sqrt:
+        // Math.hypot costs about as much as the rest of the loop.)
+        const toward = 0.03 / Math.sqrt((xs[i] - x) * (xs[i] - x) + (zs[i] - z) * (zs[i] - z));
+        const cx = x + (xs[i] - x) * toward;
+        const cz = z + (zs[i] - z) * toward;
+        const unit = 1 / Math.sqrt(dx * dx + dz * dz);
+        const ax = dx * unit * 0.03;
+        const az = dz * unit * 0.03;
+        for (let q = 0; q < 6; q++) {
+            index[t + q] = v + QUAD_INDEX[q];
+        }
+        // Corners: −along bottom, +along bottom, +along top, −along top; the
+        // normal is flat (along × up), the uv the quad's own 0..1.
+        for (let c = 0; c < 4; c++) {
+            const s = c === 1 || c === 2 ? 1 : -1;
+            const w = (v + c) * 3;
+            p[w] = cx + ax * s;
+            p[w + 1] = c < 2 ? bottom : top;
+            p[w + 2] = cz + az * s;
+            normal[w] = -dz * unit;
+            normal[w + 2] = dx * unit;
+            color[w] = shade[0];
+            color[w + 1] = shade[1];
+            color[w + 2] = shade[2];
+            uv[(v + c) * 2] = (s + 1) / 2;
+            uv[(v + c) * 2 + 1] = c < 2 ? 0 : 1;
+            aAlong[v + c] = m;
+        }
+    }
+    geometry.setIndex(new THREE.BufferAttribute(index, 1));
+
+    return geometry;
 }
 
 // curvatureRanges живее в sim.js — суровина и за декора, и за run-off
@@ -1110,6 +1940,9 @@ function findStartStraight(track) {
  */
 function buildPitComplex(track, circuit, straight, opts) {
     const group = new THREE.Group();
+    // One for each painted mesh: they draw in the order their materials are
+    // made. On tier P the backdrop's fogged rings link this program (mesh.js).
+    const paintMaterial = () => new THREE.MeshBasicMaterial({ vertexColors: true });
     const sign = circuit.pitSide === 'right' ? 1 : -1;
     const { xs, ys, zs, nx, nz, count, spacing, bankSlope, halfWidths } = track;
 
@@ -1154,11 +1987,11 @@ function buildPitComplex(track, circuit, straight, opts) {
     // Асфалтът на питлейна.
     const lane = new THREE.Mesh(
         stripGeometry(track, from, to, () => sign * laneInner, (row) => outerOffset(row), -0.02, {
-            color: DECOR.pitLane,
+            color: HIGH_PITS[track.slug]?.lane ?? DECOR.pitLane,
             variation: 0.05,
             drop: laneDrop,
         }),
-        new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 0.92 })
+        new THREE.MeshStandardMaterial({ color: new THREE.Color(...opts.flood.road), vertexColors: true, metalness: 0, roughness: 0.92 })
     );
     lane.receiveShadow = true;
     group.add(lane);
@@ -1168,19 +2001,17 @@ function buildPitComplex(track, circuit, straight, opts) {
     const wallFrom = from + taper + 2;
     const wallTo = to - taper - 2;
     const wallOffset = sign * (half + 2.1);
-    const wall = new THREE.Mesh(
-        wallGeometry(track, wallFrom, wallTo, wallOffset, 1.05, DECOR.pitWallTop, DECOR.pitWallBottom, -0.35, { uvTile: 2 }),
-        concreteMaterial(opts, { roughness: 0.7 })
-    );
+    const wall = new THREE.Mesh(concreteWallGeometry(track, wallFrom, wallTo, wallOffset, 1.05), opts.walls.concrete);
     wall.castShadow = opts.castShadow;
     wall.receiveShadow = true;
     group.add(wall);
 
-    group.add(fenceMesh(track, wallFrom, wallTo, wallOffset, 1.05, 2.6, { maxAniso: opts.maxAniso }));
+    group.add(fenceMesh(track, wallFrom, wallTo, wallOffset, 1.05, 2.6, { material: opts.walls.fence }));
 
-    // Гантрито на пит стената: стойки на 6 m откъм лентата с монитори, които
-    // светят нощем (bloom) и мъждукат денем.
+    // Гантрито на пит стената: стойки на 6 m откъм лентата с монитори към
+    // питлейна, които светят само нощем (bloom).
     for (const mesh of buildPitWallGantry(track, wallFrom, wallTo, wallOffset + sign * 0.55, sign, laneY, opts)) {
+        mesh.userData.plainPits = {};
         group.add(mesh);
     }
 
@@ -1192,27 +2023,30 @@ function buildPitComplex(track, circuit, straight, opts) {
     innerLine.dispose();
     outerLine.dispose();
     if (lines) {
-        group.add(new THREE.Mesh(lines, new THREE.MeshBasicMaterial({ vertexColors: true })));
+        group.add(new THREE.Mesh(lines, paintMaterial()));
     }
 
     // Линия на ограничението на скоростта (бяла, напречна) на входа.
-    group.add(transverseLine(track, (from + taper) * spacing, sign * laneInner, sign * laneOuter, 0.3, 0xf2f2f2, laneY));
+    group.add(new THREE.Mesh(transverseLineGeometry(track, (from + taper) * spacing, sign * laneInner, sign * laneOuter, 0.3, 0xf2f2f2, laneY), paintMaterial()));
 
     // Гаражната сграда: фасада с отворени боксове + плътно тяло с покрив.
     const garFrom = Math.max(from + taper + 3, Math.floor((from + to) / 2) - 32);
     const garTo = Math.min(to - taper - 3, Math.floor((from + to) / 2) + 32);
 
     if (garTo - garFrom > 10) {
+        const { back = 13, masonry = 0, tone, phone = tone } = HIGH_PITS[track.slug] ?? {};
+        const bayDepth = Math.min(5.5, back - 1.9);
         const frontOffset = sign * (laneOuter + 1.6);
-        const backOffset = sign * (laneOuter + 13);
+        const backOffset = sign * (laneOuter + back);
         const height = 8;
         const spanMeters = (garTo - garFrom) * spacing;
         const bays = Math.floor(spanMeters / 6);
+        opts.sightRecords.pitBuilding = [garFrom, garTo, frontOffset, backOffset, height, laneY];
 
         // Бетонен апрон между лентата и дъното на боксовете (теренът отвъд
         // банкета е по-ниско — без апрона се вижда процеп под гаражите).
         const apron = new THREE.Mesh(
-            stripGeometry(track, from + taper, to - taper, () => sign * (laneOuter - 0.05), () => frontOffset + sign * 5.6, -0.03, {
+            stripGeometry(track, from + taper, to - taper, () => sign * (laneOuter - 0.05), () => frontOffset + sign * (bayDepth + 0.1), -0.03, {
                 color: DECOR.pitApron,
                 variation: 0.04,
                 drop: laneDrop,
@@ -1223,8 +2057,10 @@ function buildPitComplex(track, circuit, straight, opts) {
         group.add(apron);
 
         // Фасадата: една неповтаряща се текстура с номерирани боксове; вратите
-        // са ДУПКИ (alphaTest), зад които стоят инстанцираните черупки.
-        const facadeMaps = makeGarageTexture(spanMeters, bays, opts);
+        // са ДУПКИ (alphaTest), зад които стоят инстанцираните черупки. On the
+        // right (sign > 0) u runs to the viewer's left: the doors keep their
+        // place, the number plates are drawn mirrored so they read right.
+        const facadeMaps = makeGarageTexture(spanMeters, bays, opts, sign > 0);
         const facadeMaterial = new THREE.MeshStandardMaterial({
             map: facadeMaps.map,
             emissiveMap: facadeMaps.emissiveMap,
@@ -1241,6 +2077,8 @@ function buildPitComplex(track, circuit, straight, opts) {
         );
         facade.castShadow = opts.castShadow;
         facade.receiveShadow = true;
+        // What realPits.js builds anew.
+        facade.userData.plainPits = {};
         group.add(facade);
 
         // Стъклената лента на горния етаж — леко пред фасадата, отразява небето.
@@ -1248,6 +2086,7 @@ function buildPitComplex(track, circuit, straight, opts) {
             wallGeometry(track, garFrom, garTo, frontOffset - sign * 0.06, 7.8, 0xffffff, 0xffffff, 5.2, { faceInward: true, groundFn: laneY }),
             new THREE.MeshStandardMaterial({ color: 0x9fb7cc, metalness: 0.9, roughness: 0.12, envMapIntensity: 1.0, side: THREE.FrontSide })
         );
+        glass.userData.plainPits = {};
         group.add(glass);
 
         // Тяло: покрив + задна стена + двата края, слети в една геометрия.
@@ -1256,27 +2095,36 @@ function buildPitComplex(track, circuit, straight, opts) {
             variation: 0.04,
             drop: laneDrop,
         });
-        const back = wallGeometry(track, garFrom, garTo, backOffset, height, DECOR.garageBody, DECOR.garageBody, -1.5, { groundFn: laneY });
-        const caps = [garFrom, garTo].map((row) => {
+        // Its walls go 4 m down: behind the pits the land may fall away (2.7 m at Zandvoort).
+        const parts = [roof, wallGeometry(track, garFrom, garTo, backOffset, height, DECOR.garageBody, DECOR.garageBody, -4, { groundFn: laneY })];
+        for (const row of [garFrom, garTo]) {
             const i = ((row % count) + count) % count;
             const corner = (offset, dy) => [xs[i] + nx[i] * offset, laneY(row, i, offset) + dy, zs[i] + nz[i] * offset];
-            return quadGeometry([corner(frontOffset, -1.5), corner(backOffset, -1.5), corner(backOffset, height), corner(frontOffset, height)], DECOR.garageBody);
-        });
-        const body = mergeGeometries([roof, back, ...caps], false);
-        roof.dispose();
-        back.dispose();
-        for (const cap of caps) {
-            cap.dispose();
+            parts.push(quadGeometry([corner(frontOffset, -4), corner(backOffset, -4), corner(backOffset, height), corner(frontOffset, height)], DECOR.garageBody));
+        }
+        if (masonry > 0) {
+            // Behind the building, a hand's width proud of it, and at both ends in to its front.
+            const masonryAt = (row) => (row < garFrom || row > garTo ? frontOffset : backOffset + sign * 0.05);
+            parts.push(wallGeometry(track, garFrom - 1, garTo + 1, masonryAt, 0, ...(opts.phone ? phone : tone), -masonry, { groundFn: laneY }));
+        }
+        const corners = (geometry) => geometry.index?.count ?? geometry.attributes.position.count;
+        // Where the masonry begins: realPits.js leaves it standing.
+        const masonryFrom = masonry > 0 ? parts.slice(0, -1).reduce((sum, part) => sum + corners(part), 0) : undefined;
+        const body = mergeGeometries(parts, false);
+        for (const part of parts) {
+            part.dispose();
         }
         if (body) {
             const mesh = new THREE.Mesh(body, new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.05, roughness: 0.75, side: THREE.DoubleSide }));
             mesh.castShadow = opts.castShadow;
             mesh.receiveShadow = true;
+            mesh.userData.plainPits = { keep: masonryFrom };
             group.add(mesh);
         }
 
         // Боксовете: черупки, стълбове, тавански лампи, стелажи гуми, екипи.
-        for (const mesh of buildGarageBays(track, garFrom, bays, frontOffset, sign, laneY, opts)) {
+        for (const mesh of buildGarageBays(track, garFrom, bays, frontOffset, sign, laneY, bayDepth, opts)) {
+            mesh.userData.plainPits = {};
             group.add(mesh);
         }
 
@@ -1294,26 +2142,16 @@ function buildPitComplex(track, circuit, straight, opts) {
             g.dispose();
         }
         if (outlineGeometry) {
-            group.add(new THREE.Mesh(outlineGeometry, new THREE.MeshBasicMaterial({ vertexColors: true })));
+            group.add(new THREE.Mesh(outlineGeometry, paintMaterial()));
         }
     }
 
-    return { group, sign, from, to, outerOffset, animate: null };
+    return { group, sign, from, to, garages: [garFrom, garTo], outerOffset, animate: null };
 }
 
 /**
  * Напречна боядисана линия на дадени метри между две отмествания.
  *
- * @returns {THREE.Mesh}
- */
-function transverseLine(track, meters, offsetA, offsetB, width, color, groundFn) {
-    return new THREE.Mesh(
-        transverseLineGeometry(track, meters, offsetA, offsetB, width, color, groundFn),
-        new THREE.MeshBasicMaterial({ vertexColors: true })
-    );
-}
-
-/**
  * @returns {THREE.BufferGeometry}
  */
 function transverseLineGeometry(track, meters, offsetA, offsetB, width, color, groundFn) {
@@ -1332,14 +2170,14 @@ function transverseLineGeometry(track, meters, offsetA, offsetB, width, color, g
  * Отворените боксове зад фасадата: инстанцирани черупки (под/таван/три
  * стени), стълбове между тях, светеща тавaнна лента, стелаж гуми във всеки
  * бокс и пит екип (една слята геометрия, един материал) в 30 % от тях.
+ * D: дълбочината им, метри (на Монако сградата е по-тясна, HIGH_PITS).
  *
  * @returns {THREE.Object3D[]}
  */
-function buildGarageBays(track, garFrom, bays, frontOffset, sign, laneY, opts) {
+function buildGarageBays(track, garFrom, bays, frontOffset, sign, laneY, D, opts) {
     const { spacing, nx, nz } = track;
     const out = [];
     const W = 5.4; // светла ширина между стълбовете
-    const D = 5.5; // дълбочина
     const H = 4.4; // височина на вратата
 
     // Локална рамка на бокса: +x по тангентата (огледално вляво — симетрично),
@@ -1508,8 +2346,10 @@ function bayShellGeometry(W, D, H) {
 }
 
 /**
- * Гантрито на пит стената: стойки на 6 m + монитори (емисивни: 2.5 нощем,
- * 0.6 денем).
+ * Гантрито на пит стената: стойки на 6 m с монитори, обърнати към питлейна
+ * (към инженерите), както на истинската стена. Стойката и кутията на монитора
+ * са един тъмен меш; светещият е само екранът (тънка плоскост на лицето на
+ * кутията), и то само нощем — от трасето се вижда гърбът.
  *
  * @returns {THREE.Object3D[]}
  */
@@ -1520,13 +2360,18 @@ function buildPitWallGantry(track, wallFrom, wallTo, offset, sign, laneY, opts) 
 
     const stand = new THREE.BoxGeometry(0.15, 2.4, 0.15);
     stand.translate(0, 1.2, 0);
-    const stands = new THREE.InstancedMesh(stand, new THREE.MeshStandardMaterial({ color: 0x2c2f34, metalness: 0.3, roughness: 0.6 }), count);
+    const casing = new THREE.BoxGeometry(1.2, 0.5, 0.08);
+    casing.translate(0, 2.05, 0);
+    const standAndCasing = mergeGeometries([stand, casing], false);
+    stand.dispose();
+    casing.dispose();
+    const stands = new THREE.InstancedMesh(standAndCasing, new THREE.MeshStandardMaterial({ color: 0x2c2f34, metalness: 0.3, roughness: 0.6 }), count);
 
-    const monitor = new THREE.BoxGeometry(1.2, 0.5, 0.08);
-    monitor.translate(0, 2.05, 0);
+    const screen = new THREE.PlaneGeometry(1.1, 0.42);
+    screen.translate(0, 2.05, 0.041);
     const monitors = new THREE.InstancedMesh(
-        monitor,
-        new THREE.MeshStandardMaterial({ color: 0x0c0e12, emissive: 0x9fb4ff, emissiveIntensity: opts.night ? 2.5 : 0.6, roughness: 0.3 }),
+        screen,
+        new THREE.MeshStandardMaterial({ color: 0x0c0e12, emissive: 0x9fb4ff, emissiveIntensity: opts.night ? 2.5 : 0, roughness: 0.3 }),
         count
     );
 
@@ -1539,61 +2384,81 @@ function buildPitWallGantry(track, wallFrom, wallTo, offset, sign, laneY, opts) 
         const m = wallFrom * spacing + (k + 0.5) * 6;
         const p = pointAt(track, m);
         position.set(p.x + p.nx * offset, laneY(Math.round(m / spacing), p.i, offset), p.z + p.nz * offset);
-        // Мониторите гледат към трасето.
-        quaternion.setFromAxisAngle(UP, Math.atan2(-nx[p.i] * sign, -nz[p.i] * sign));
+        // Екраните гледат към питлейна (local +z → sign·n).
+        quaternion.setFromAxisAngle(UP, Math.atan2(nx[p.i] * sign, nz[p.i] * sign));
         matrix.compose(position, quaternion, one);
         stands.setMatrixAt(k, matrix);
         monitors.setMatrixAt(k, matrix);
     }
     finishInstanced(stands, count, false);
     finishInstanced(monitors, count, false);
+    opts.sightRecords.pitWall = [wallFrom, wallTo, offset, laneY];
 
     return [stands, monitors];
 }
 
 /**
- * Стартовата решетка: шахматно разположени боксове преди линията — П-образни
- * бели очертания, както на реалната решетка.
+ * Grid boxes for the rescue tier, which compiles no shader grid: the pre-U1
+ * unlit material (same program as before, M20), but at surfaceShader's boxes
+ * (gridLayoutFor = race.js gridSlot()), following the ribbon's surface and
+ * bank. The side bars stop at the front bar, so no corner blends twice.
  *
  * @param {import('./track.js').Track} track
- * @param {{back: number, forward: number}} straight
  * @returns {THREE.Mesh}
  */
-function buildGridSlots(track, straight) {
-    const spacingBack = straight.back * track.spacing;
-    const slots = Math.max(2, Math.min(20, Math.floor((spacingBack - 14) / 8)));
-
-    const geometries = [];
-    const lineW = 0.16;
-
-    for (let j = 0; j < slots; j++) {
-        const dist = -(10 + j * 8);
-        const lateral = (j % 2 === 0 ? 1 : -1) * Math.min(3.2, track.halfWidths[0] * 0.46);
-        const p = pointAt(track, dist);
-
-        // Три ленти: предна черта + две странични назад (П-форма).
-        for (const [dx, dz, w, l] of [
-            [0, 0, 2.2, lineW], //           предна черта, напречна
-            [-1.1 + lineW / 2, -1.4, lineW, 2.8], // лява
-            [1.1 - lineW / 2, -1.4, lineW, 2.8], //  дясна
-        ]) {
-            const cx = p.x + p.nx * (lateral + dx) + p.tx * dz;
-            const cz = p.z + p.nz * (lateral + dx) + p.tz * dz;
-
-            const quad = new THREE.PlaneGeometry(w, l);
-            quad.rotateX(-Math.PI / 2);
-            quad.rotateY(Math.atan2(p.tx, p.tz));
-            quad.translate(cx, p.y + Y_GRID, cz);
-            geometries.push(quad);
+function buildRescueGrid(track) {
+    const { count, spacing, xs, ys, zs, nx, nz, bankSlope } = track;
+    const layout = gridLayoutFor(track);
+    const { front, depth, halfWidth, line } = GRID_BOX;
+    // [lateral from, lateral to, along from, along to] per bar, from the slot's reference point.
+    const bars = [
+        [-halfWidth, halfWidth, front - line, front],
+        [-halfWidth, -halfWidth + line, front - depth, front - line],
+        [halfWidth - line, halfWidth, front - depth, front - line],
+    ];
+    const positions = new Float32Array(layout.count * bars.length * 4 * 3);
+    const indices = new Uint16Array(layout.count * bars.length * 6);
+    const wrap = (row) => ((row % count) + count) % count;
+    let v = 0;
+    let n = 0;
+    const put = (row, lateral, along) => {
+        // The ribbon between rows is linear: interpolate like mesh.js lerpRow.
+        const rowF = row + along / spacing;
+        const base = Math.floor(rowF);
+        const t = rowF - base;
+        const i0 = wrap(base);
+        const i1 = wrap(base + 1);
+        const lerp = (values) => values[i0] + (values[i1] - values[i0]) * t;
+        positions[v * 3] = lerp(xs) + lerp(nx) * lateral;
+        positions[v * 3 + 1] = lerp(ys) - lateral * lerp(bankSlope) + Y_RESCUE_GRID;
+        positions[v * 3 + 2] = lerp(zs) + lerp(nz) * lateral;
+        v++;
+    };
+    for (let slot = 0; slot < layout.count; slot++) {
+        const row = layout.rows[slot];
+        const lateral = layout.lateral[slot];
+        for (const [l0, l1, a0, a1] of bars) {
+            const first = v;
+            put(row, lateral + l0, a0);
+            put(row, lateral + l1, a0);
+            put(row, lateral + l0, a1);
+            put(row, lateral + l1, a1);
+            indices.set([first, first + 1, first + 2, first + 1, first + 3, first + 2], n);
+            n += 6;
         }
     }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(
+        geometry,
+        // Front side up (n × t = +y): the same program as the pre-U1 grid mesh.
+        new THREE.MeshBasicMaterial({ color: 0xe8e8ea, transparent: true, opacity: 0.85 })
+    );
+    mesh.name = 'rescue-grid';
 
-    const merged = mergeGeometries(geometries, false);
-    for (const g of geometries) {
-        g.dispose();
-    }
-
-    return new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ color: 0xe8e8ea, transparent: true, opacity: 0.85 }));
+    return mesh;
 }
 
 /**
@@ -1602,11 +2467,10 @@ function buildGridSlots(track, straight) {
  * процедура да ги пали една по една (Game.#launchFrame чете `lights[i]`).
  *
  * @param {import('./track.js').Track} track
- * @param {import('./circuits.js').CircuitStyle} circuit
  * @param {object} opts
  * @returns {{group: THREE.Group, lights: THREE.MeshStandardMaterial[], setText: (text: string) => void}}
  */
-function buildStartGantry(track, circuit, opts) {
+function buildStartGantry(track, opts) {
     const group = new THREE.Group();
     const half = track.halfWidths[Math.round(6 / track.spacing) % track.count];
     const p = pointAt(track, 6);
@@ -1643,7 +2507,10 @@ function buildStartGantry(track, circuit, opts) {
     // Диагоналите на четирите стени на гредата — инстанцирани.
     const bays = Math.max(2, Math.floor(beamLength / section));
     const strut = new THREE.BoxGeometry(0.06, Math.hypot(section, section), 0.06);
-    const struts = new THREE.InstancedMesh(strut, frame, bays * 4);
+    // Own copy: one material on a plain and an instanced mesh makes three
+    // re-select its program on every switch between them (twice per pass
+    // with the gantry in view).
+    const struts = new THREE.InstancedMesh(strut, frame.clone(), bays * 4);
     const matrix = new THREE.Matrix4();
     const position = new THREE.Vector3();
     const quaternion = new THREE.Quaternion();
@@ -1669,8 +2536,9 @@ function buildStartGantry(track, circuit, opts) {
     finishInstanced(struts, n, false);
     group.add(struts);
 
-    // Неутрално LED табло с типа на преживяването и мястото. Леко пред
-    // гредата (към прииждащите коли), без марка или търговско послание.
+    // LED табло с логото на Падок (с червената точка) и мястото на кирилица
+    // (circuitNameBg: never the official name, which carries sponsors). Леко
+    // пред гредата (към прииждащите коли).
     const board = makeBoardCanvas();
     const boardMaterial = new THREE.MeshStandardMaterial({
         color: 0x000000,
@@ -1685,7 +2553,7 @@ function buildStartGantry(track, circuit, opts) {
     // прииждащите коли, иначе четат текста огледално.
     banner.rotation.y = Math.PI;
     group.add(banner);
-    board.draw(`ИГРА • ${circuitLabel(circuit, track)}`);
+    board.draw(circuitNameBg(track.slug), true);
 
     // Кутията с лещите под гредата: тъмен корпус + 5 колони × 2 лещи.
     const housing = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.5, 0.5), new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.6 }));
@@ -1718,24 +2586,58 @@ function buildStartGantry(track, circuit, opts) {
 
     group.position.set(p.x, p.y, p.z);
     group.rotation.y = yaw;
+    // Wet-streak sources (U-RIG wetStreaks.js, WET_STREAK_FLOATS = 8 each,
+    // kind 2 GANTRY): every column, lit or dark, so the streak's running
+    // mean also sees the dark ones (U-RIG contract); at the lens pair's
+    // centre in world space (y = the lamp's own height, as wetStreaks
+    // expects of standing sources), 3.2 (lit) ≈ 640 cd [E]. Allocation-free.
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const lensWorld = new Float32Array(15);
+    for (let i = 0; i < 5; i++) {
+        const lx = (i - 2) * 1.05;
+        lensWorld[i * 3] = p.x + lx * cos - 0.64 * sin;
+        lensWorld[i * 3 + 1] = p.y + beamY - 1.3;
+        lensWorld[i * 3 + 2] = p.z - lx * sin - 0.64 * cos;
+    }
+    const emitters = (out, first = 0) => {
+        let n = 0;
+        for (let i = 0; i < 5 && (first + n + 1) * 8 <= out.length; i++) {
+            const o = (first + n) * 8;
+            out[o] = lensWorld[i * 3];
+            out[o + 1] = lensWorld[i * 3 + 1];
+            out[o + 2] = lensWorld[i * 3 + 2];
+            out[o + 3] = 1;
+            out[o + 4] = 0.014;
+            out[o + 5] = 0.014;
+            out[o + 6] = lights[i].emissiveIntensity * 200;
+            out[o + 7] = 2;
+            n++;
+        }
+        return n;
+    };
+    // Beam, lens housing and banner: local z -0.9 ... 0.5 around the pillars' line.
+    markOverhead([structure, housing, banner], {
+        x: p.x,
+        z: p.z,
+        dirX: p.tx,
+        dirZ: p.tz,
+        halfAlong: 0.9,
+        halfAcross: beamLength / 2,
+        bottom: p.y + beamY - 2.05,
+        top: p.y + beamY + 1.6,
+    });
+    opts.sightRecords.startGantry = [p, half];
 
-    return { group, lights, setText: board.draw };
-}
-
-/**
- * Име за таблото: етикетът от визията/конфига, иначе името на трасето.
- *
- * @returns {string}
- */
-function circuitLabel(circuit, track) {
-    return circuit.nameBg ?? track.name ?? '';
+    return { group, lights, emitters, setText: board.draw };
 }
 
 /**
  * Canvas на LED таблото 1024×128 с функция за пренаписване (needsUpdate само
- * при setGantryText — Game го вика при нов рекорд, не по кадър).
+ * при setGantryText — Game го вика при нов рекорд, не по кадър). With `brand`
+ * the text follows the Падок logo: the word and its red dot.
  *
- * @returns {{texture: THREE.CanvasTexture, draw: (text: string) => void}}
+ * @returns {{texture: THREE.CanvasTexture, draw: (text: string, brand?: boolean) => void}}
  */
 function makeBoardCanvas() {
     const w = 1024;
@@ -1747,7 +2649,7 @@ function makeBoardCanvas() {
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
 
-    const draw = (text) => {
+    const draw = (text, brand = false) => {
         ctx.fillStyle = '#0a0a0c';
         ctx.fillRect(0, 0, w, h);
         // LED растер: тъмна решетка върху фона.
@@ -1756,24 +2658,33 @@ function makeBoardCanvas() {
             ctx.fillRect(x, 0, 1, h);
         }
         ctx.fillStyle = '#f2f2f2';
-        ctx.textAlign = 'center';
+        ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         let size = 64;
         ctx.font = `bold ${size}px sans-serif`;
-        const label = String(text ?? '');
-        const width = ctx.measureText(label).width || 1;
+        // The spaces after the logo word leave room for its dot.
+        const label = `${brand ? 'Падок   ' : ''}${text ?? ''}`;
+        let width = ctx.measureText(label).width || 1;
         if (width > w * 0.9) {
             size = Math.max(24, Math.floor((size * w * 0.9) / width));
             ctx.font = `bold ${size}px sans-serif`;
+            width = ctx.measureText(label).width || 1;
         }
-        ctx.fillText(label, w / 2, h / 2 + 2);
+        const x = (w - width) / 2;
+        ctx.fillText(label, x, h / 2 + 2);
+        if (brand) {
+            ctx.fillStyle = '#d42a26';
+            ctx.beginPath();
+            ctx.arc(x + ctx.measureText('Падок').width + size * 0.2, h / 2 + 2 + size * 0.26, size * 0.13, 0, Math.PI * 2);
+            ctx.fill();
+        }
         texture.needsUpdate = true;
     };
 
     return { texture, draw };
 }
 
-// ── Завоите: чакъл, бариери, табели, наденички, мраморчета ───────────────
+// ── Завоите: чакъл, бариери, табели, мраморчета ──────────────────────────
 
 /**
  * Run-off зони от външната страна на по-бързите завои: чакъл (класика) или
@@ -1793,26 +2704,27 @@ function buildRunoffZones(track, circuit, opts) {
         return null;
     }
 
-    // Чакълът носи текстура (зрънца/камъчета); vertex цветовете остават
-    // почти бели — иначе биха умножили и потъмнили картата.
+    // Vertex colours stay near white on both: they multiply the map (gravel
+    // texture, or the shared asphalt maps once Game assigns them). The asphalt
+    // tone is material.color. The old asphalt strip baked 0x46464c +- 0.025
+    // into the vertices: a +-40 % per-row banding, and a map on top of that
+    // would have gone near black.
     const gravelly = circuit.runoff !== 'asphalt';
-    const color = gravelly ? 0xffffff : DECOR.asphaltRunoff;
-    const variation = gravelly ? 0.08 : 0.05;
+    const variation = gravelly ? 0.08 : 0.02;
+    // The asphalt apron starts AT the track edge, flush (the sim already
+    // treats half ... half + 8 as apron); a gravel trap keeps its grass strip.
+    const inner = gravelly ? 1.15 : 0;
+    const y = gravelly ? Y_GRAVEL : Y_RUNOFF_ASPHALT;
     const geometries = [];
 
     for (const range of ranges) {
         const out = -range.side;
-        geometries.push(
-            stripGeometry(
-                track,
-                range.from - 14,
-                range.to + 6,
-                (row, i) => out * (halfAt(i) + 1.15),
-                (row, i) => out * (halfAt(i) + RUNOFF_WIDTH - 0.2),
-                Y_GRAVEL,
-                { color, variation, drop: RUNOFF_DROP }
-            )
-        );
+        // From left to right, as mesh.js cuts the verge. Where the banking
+        // changes, the two triangles of a quad leave its plane; cut along the
+        // other diagonal, strips on the left dipped up to 10 cm into the grass.
+        const edges = [inner, RUNOFF_WIDTH - 0.2].map((reach) => (row, i) => out * Math.min(halfAt(i) + reach, ownGround(track, i, out)));
+        const [left, right] = out > 0 ? edges : edges.reverse();
+        geometries.push(stripGeometry(track, range.from - 14, range.to + 6, left, right, y, { color: 0xffffff, variation, drop: RUNOFF_DROP }));
     }
 
     const merged = mergeGeometries(geometries, false);
@@ -1829,11 +2741,36 @@ function buildRunoffZones(track, circuit, opts) {
         merged,
         gravelly
             ? new THREE.MeshStandardMaterial({ map: makeGravelTexture(sandy), vertexColors: true, metalness: 0, roughness: 1 })
-            : new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 1 })
+            : new THREE.MeshStandardMaterial({ color: DECOR.asphaltRunoff, vertexColors: true, metalness: 0, roughness: 1 })
     );
     mesh.receiveShadow = true;
 
     return mesh;
+}
+
+/**
+ * How far out the ground beside a row is its own: farther on another row of
+ * the same chicane is nearer. The sim asks the nearest row for the surface; a
+ * strip that went on lay on the other bend's grass.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {number} i
+ * @param {number} side
+ * @returns {number} Metres from the centreline
+ */
+function ownGround(track, i, side) {
+    let reach = Infinity;
+    for (let n = -6; n < 7; n++) {
+        const { x, z } = pointAt(track, (i + n) * track.spacing);
+        const dx = x - track.xs[i];
+        const dz = z - track.zs[i];
+        const across = (dx * track.nx[i] + dz * track.nz[i]) * side;
+        if (across > 0) {
+            reach = Math.min(reach, (dx * dx + dz * dz) / across / 2);
+        }
+    }
+
+    return reach;
 }
 
 /**
@@ -1845,6 +2782,68 @@ function buildRunoffZones(track, circuit, opts) {
 function barrierRanges(track) {
     return curvatureRanges(track, 0.022, 4);
 }
+
+/** Tyre walls and Tecpro stand at most this deep in the skirt: where the land fell away under it they were gone, up to 15 m down. */
+const BARRIER_SUNK = 0.5;
+const overSkirt = (sampler) => Object.create(sampler, { overSkirt: { value: true } });
+
+/**
+ * Where the hoardings stand at row i's sim wall (track.js wallLeft/wallRight),
+ * as trackside.js barrierKinds lays the barriers out: on the top of the tyre
+ * wall's belt or the Tecpro blocks where decor draws them (barrierRanges ± 6
+ * rows), of trackside's 1 m concrete on the pit straight's other side, and
+ * elsewhere of its armco, whose upper rail tops out ARMCO_TOP over the
+ * visible ground at the wall line (mesh.js vergeHeight with its skirt, or
+ * the terrain where that is higher). Where track.js ramps a tyre wall's or
+ * Tecpro's wall down to the grass in front of the barrier, nothing is drawn
+ * on the wall line and the board stands on that ground.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {import('./circuits.js').CircuitStyle} circuit
+ * @param {object} sampler
+ * @returns {(i: number, side: number) => number} The world y of a board's bottom edge
+ */
+function barrierTops(track, circuit, sampler) {
+    const { xs, ys, zs, nx, nz, count, halfWidths, bankSlope, pitLane } = track;
+    // [row · 2 + (side > 0)]: 1 decor's Tecpro or tyre wall, 2 trackside's pit-straight concrete.
+    const kinds = new Uint8Array(count * 2);
+    const mark = (from, to, side, kind) => {
+        for (let r = from; r <= to; r++) {
+            kinds[(((r % count) + count) % count) * 2 + (side > 0)] = kind;
+        }
+    };
+    if (pitLane) {
+        mark(pitLane.from, pitLane.to, -pitLane.sign, 2);
+    }
+    for (const range of circuit.runoff === 'none' ? [] : barrierRanges(track)) {
+        mark(range.from - 6, range.to + 6, -range.side, 1);
+    }
+    // buildTecproBarriers: 1 m blocks on the ground − 0.05 at half + 8.9, their face at 8.4;
+    // buildTyreStacks: the belt at half + 8.25, 1.1 m over the ground.
+    const [face, at, top] = circuit.runoff === 'asphalt' ? [8.4, 8.9, 0.95] : [8.25, 8.25, 1.1];
+
+    return (i, side) => {
+        const wall = (side > 0 ? track.wallRight : track.wallLeft)[i];
+        const lateral = side * wall;
+        const outside = wall - halfWidths[i];
+        const kind = kinds[i * 2 + (side > 0)];
+        if (kind === 1 && outside > face - 0.01) {
+            return groundY(track, overSkirt(sampler), i, side * (halfWidths[i] + at)) + top;
+        }
+        if (kind === 2) {
+            return ys[i] - lateral * bankSlope[i] + 1;
+        }
+        const ground = Math.max(
+            ys[i] + Y_GRASS - outside * RUNOFF_DROP - Math.max(0, outside - RUNOFF_WIDTH) * SKIRT_SLOPE - lateral * bankSlope[i],
+            sampleHeight(sampler, xs[i] + nx[i] * lateral, zs[i] + nz[i] * lateral)
+        );
+
+        return kind === 1 ? ground - 0.1 : ground + ARMCO_TOP;
+    };
+}
+
+// sightTags.js (W4.4, a lazy chunk) builds the TV structures' tags and barrierTopY with these.
+export { CROSSOVER_DECK, barrierRanges, barrierTops };
 
 /**
  * Купчини гуми зад run-off зоните: LatheGeometry с четири бандажа (чете се
@@ -1858,6 +2857,7 @@ function barrierRanges(track) {
 function buildTyreStacks(track, opts) {
     const { xs, zs, nx, nz, count, halfWidths } = track;
     const ranges = barrierRanges(track);
+    const ground = overSkirt(opts.sampler);
     const out = [];
 
     if (ranges.length === 0) {
@@ -1896,7 +2896,7 @@ function buildTyreStacks(track, opts) {
             matrix.makeRotationY(hashNoise(i) * Math.PI);
             matrix.setPosition(
                 xs[i] + nx[i] * offset,
-                groundY(track, opts.sampler, i, offset) - 0.05,
+                groundY(track, ground, i, offset) - 0.05,
                 zs[i] + nz[i] * offset
             );
             mesh.setMatrixAt(n, matrix);
@@ -1910,7 +2910,7 @@ function buildTyreStacks(track, opts) {
 
         // Лентата (конвейерът) пред гумите и оградата зад тях — всяка на
         // земята чрез groundFn.
-        const groundFn = (row, i, offset) => groundY(track, opts.sampler, i, offset);
+        const groundFn = (row, i, offset) => groundY(track, ground, i, offset);
         const beltFn = (row, i) => side * (halfWidths[i] + 8.25);
         const fenceFn = (row, i) => side * (halfWidths[i] + 9.7);
         for (const [a, b] of chunkRows(range.from - 6, range.to + 6)) {
@@ -1923,11 +2923,11 @@ function buildTyreStacks(track, opts) {
     out.push(mesh);
 
     if (belts.length > 0) {
-        out.push(batchChunks(belts, new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 0.7, side: THREE.FrontSide }), { castShadow: opts.castShadow }));
+        out.push(batchChunks(belts, new THREE.MeshStandardMaterial({ map: opts.phone ? WHITE_TEXEL : null, vertexColors: true, metalness: 0, roughness: 0.7, side: THREE.FrontSide }), { castShadow: opts.castShadow }));
     }
     if (fences.length > 0) {
         out.push(batchChunks(fences, fenceMaterial(opts), { castShadow: false }));
-        out.push(buildFencePoles(track, ranges.map((r) => ({ from: r.from - 6, to: r.to + 6, offsetFn: (i) => -r.side * (halfWidths[i] + 9.7) })), opts));
+        out.push(buildFencePoles(track, ranges.map((r) => ({ from: r.from - 6, to: r.to + 6, offsetFn: (i) => -r.side * (halfWidths[i] + 9.7) })), { ...opts, sampler: ground }));
     }
 
     return out;
@@ -1961,6 +2961,7 @@ function tyreStackGeometry() {
 function buildTecproBarriers(track, opts) {
     const { spacing, halfWidths } = track;
     const ranges = barrierRanges(track);
+    const ground = overSkirt(opts.sampler);
     const out = [];
 
     if (ranges.length === 0) {
@@ -1997,7 +2998,7 @@ function buildTecproBarriers(track, opts) {
             const centre = m + blockLength / 2;
             const p = pointAt(track, centre);
             const offset = side * (halfWidths[p.i] + 8.9);
-            position.set(p.x + p.nx * offset, groundYAt(track, opts.sampler, centre, offset) - 0.05, p.z + p.nz * offset);
+            position.set(p.x + p.nx * offset, groundYAt(track, ground, centre, offset) - 0.05, p.z + p.nz * offset);
             quaternion.setFromAxisAngle(UP, Math.atan2(p.tx, p.tz));
             mesh.setMatrixAt(n, matrix.compose(position, quaternion, one));
             colour.set(DECOR.tecpro[n % 2]);
@@ -2005,7 +3006,7 @@ function buildTecproBarriers(track, opts) {
             n++;
         }
 
-        const groundFn = (row, i, offset) => groundY(track, opts.sampler, i, offset);
+        const groundFn = (row, i, offset) => groundY(track, ground, i, offset);
         const fenceFn = (row, i) => side * (halfWidths[i] + 9.7);
         for (const [a, b] of chunkRows(range.from - 6, range.to + 6)) {
             fences.push(fenceGeometry(track, a, b, fenceFn, -0.3, 3.4, groundFn));
@@ -2016,7 +3017,7 @@ function buildTecproBarriers(track, opts) {
     out.push(mesh);
     if (fences.length > 0) {
         out.push(batchChunks(fences, fenceMaterial(opts), { castShadow: false }));
-        out.push(buildFencePoles(track, ranges.map((r) => ({ from: r.from - 6, to: r.to + 6, offsetFn: (i) => -r.side * (halfWidths[i] + 9.7) })), opts));
+        out.push(buildFencePoles(track, ranges.map((r) => ({ from: r.from - 6, to: r.to + 6, offsetFn: (i) => -r.side * (halfWidths[i] + 9.7) })), { ...opts, sampler: ground }));
     }
 
     return out;
@@ -2024,35 +3025,55 @@ function buildTecproBarriers(track, opts) {
 
 /**
  * Стълбовете на оградите: един на ред (4 m) по всеки диапазон, вкопани 0.4 m.
+ * With `tunnel` (street walls run through the gallery) each pole carries its
+ * lap metres as an instanced aAlong, so the openness patch darkens the poles
+ * inside with the walls. `street` (the street walls of a circuit in
+ * STRUCTURE_GUARD.streetGuardCircuits): round tubes on every
+ * `streetPoleEvery`th row instead of a square post on every row, on the same
+ * material.
  *
  * @param {import('./track.js').Track} track
  * @param {Array<{from: number, to: number, offsetFn: (i: number) => number}>} ranges
  * @param {object} opts
+ * @param {{from: number, to: number}|null} [tunnel]
+ * @param {boolean} [street]
  * @returns {THREE.InstancedMesh}
  */
-function buildFencePoles(track, ranges, opts) {
-    const { xs, zs, nx, nz, count } = track;
+function buildFencePoles(track, ranges, opts, tunnel = null, street = false) {
+    const { xs, zs, nx, nz, count, spacing } = track;
+    const every = street ? STRUCTURE_GUARD.streetPoleEvery : 1;
     let capacity = 0;
     for (const range of ranges) {
-        capacity += range.to - range.from + 1;
+        capacity += Math.floor((range.to - range.from) / every) + 1;
     }
 
-    const pole = new THREE.BoxGeometry(0.12, 4.0, 0.12);
+    const width = STRUCTURE_GUARD.streetPoleWidth;
+    const pole = street ? new THREE.CylinderGeometry(width / 2, width / 2, 4.0, 6) : new THREE.BoxGeometry(0.12, 4.0, 0.12);
     pole.translate(0, 1.6, 0);
-    const mesh = new THREE.InstancedMesh(pole, new THREE.MeshStandardMaterial({ color: 0x3a3e46, metalness: 0.4, roughness: 0.6 }), Math.max(1, capacity));
+    const material = new THREE.MeshStandardMaterial({ color: new THREE.Color(0x3a3e46).multiplyScalar(opts.flood.post), metalness: 0.4, roughness: 0.6 });
+    const mesh = new THREE.InstancedMesh(pole, material, Math.max(1, capacity));
+    const along = tunnel ? new Float32Array(Math.max(1, capacity)) : null;
     const matrix = new THREE.Matrix4();
     let n = 0;
 
     for (const range of ranges) {
-        for (let r = range.from; r <= range.to && n < capacity; r++) {
+        for (let r = range.from; r <= range.to && n < capacity; r += every) {
             const i = ((r % count) + count) % count;
             const offset = range.offsetFn(i);
             matrix.identity();
             matrix.setPosition(xs[i] + nx[i] * offset, groundY(track, opts.sampler, i, offset), zs[i] + nz[i] * offset);
+            if (along) {
+                // Same lap metres as the walls' aAlong (row · spacing).
+                along[n] = i * spacing;
+            }
             mesh.setMatrixAt(n++, matrix);
         }
     }
 
+    if (along) {
+        pole.setAttribute('aAlong', new THREE.InstancedBufferAttribute(along, 1));
+        applyTunnelOpenness(material, track, tunnel, { space: 'along' });
+    }
     finishInstanced(mesh, n, false);
 
     return mesh;
@@ -2111,7 +3132,7 @@ function buildMarkerBoards(track, opts) {
             quaternion.setFromAxisAngle(UP, Math.atan2(-track.tx[i], -track.tz[i]));
             position.set(
                 track.xs[i] + track.nx[i] * offset,
-                groundY(track, opts.sampler, i, offset) + 1.45,
+                groundY(track, opts.propSampler, i, offset) + 1.45,
                 track.zs[i] + track.nz[i] * offset
             );
             mesh.setMatrixAt(n, matrix.compose(position, quaternion, scale));
@@ -2140,7 +3161,7 @@ function buildMarkerBoards(track, opts) {
             matrix.identity();
             matrix.setPosition(
                 track.xs[i] + track.nx[i] * offset,
-                groundY(track, opts.sampler, i, offset),
+                groundY(track, opts.propSampler, i, offset),
                 track.zs[i] + track.nz[i] * offset
             );
             poleMesh.setMatrixAt(n, matrix);
@@ -2181,102 +3202,6 @@ function boardQuadGeometry(width, height) {
     return merged;
 }
 
-/**
- * Оранжеви „sausage" кербове зад върха на шиканите — подписът на Монца,
- * Силвърстоун и Casio Triangle на Сузука.
- *
- * @param {import('./track.js').Track} track
- * @returns {THREE.InstancedMesh|null}
- */
-function buildSausageKerbs(track) {
-    const { xs, ys, zs, nx, nz, count, halfWidths, bankSlope } = track;
-
-    // Само много тесните и кратки чупки (шикани), не дългите завои.
-    const ranges = curvatureRanges(track, 0.035, 2).filter((r) => r.to - r.from <= 12);
-
-    if (ranges.length === 0) {
-        return null;
-    }
-
-    const capacity = 90;
-    const geometry = new THREE.BoxGeometry(0.5, 0.22, 2.4);
-    const material = new THREE.MeshStandardMaterial({ color: DECOR.sausage, metalness: 0.05, roughness: 0.55 });
-    const mesh = new THREE.InstancedMesh(geometry, material, capacity);
-
-    const matrix = new THREE.Matrix4();
-    const quaternion = new THREE.Quaternion();
-    const position = new THREE.Vector3();
-    const scale = new THREE.Vector3(1, 1, 1);
-    let n = 0;
-
-    for (const range of ranges) {
-        for (let r = range.from; r <= range.to && n < capacity; r += 2) {
-            const i = ((r % count) + count) % count;
-            const offset = range.side * (halfWidths[i] + 1.1 + 0.75); // зад вътрешния керб
-
-            quaternion.setFromAxisAngle(UP, Math.atan2(track.tx[i], track.tz[i]));
-            position.set(
-                xs[i] + nx[i] * offset,
-                ys[i] + 0.11 - offset * bankSlope[i],
-                zs[i] + nz[i] * offset
-            );
-            mesh.setMatrixAt(n, matrix.compose(position, quaternion, scale));
-            n++;
-        }
-    }
-
-    finishInstanced(mesh, n, true);
-
-    return mesh;
-}
-
-/**
- * Мраморчетата на изхода на завоите: сплеснати топчета гума по външната
- * страна на ръба (от−8 до +35 реда след завоя). На телефон — наполовина.
- *
- * @param {import('./track.js').Track} track
- * @param {object} opts
- * @returns {THREE.InstancedMesh|null}
- */
-function buildMarbles(track, opts) {
-    const { xs, ys, zs, nx, nz, count, halfWidths, bankSlope } = track;
-    const ranges = curvatureRanges(track, 0.014, 4);
-    if (ranges.length === 0) {
-        return null;
-    }
-
-    const perCorner = opts.lowPower ? 24 : 56;
-    const geometry = new THREE.IcosahedronGeometry(0.06, 0);
-    geometry.scale(1, 0.5, 1);
-    const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshStandardMaterial({ color: 0x141416, metalness: 0, roughness: 0.55 }), ranges.length * perCorner);
-    const matrix = new THREE.Matrix4();
-    let n = 0;
-
-    for (let c = 0; c < ranges.length; c++) {
-        const range = ranges[c];
-        const side = -range.side;
-        const rows = 43;
-        for (let k = 0; k < perCorner; k++) {
-            const seed = c * 977 + k * 13;
-            const row = range.to - 8 + Math.floor(hashNoise(seed * 1.1) * rows);
-            const i = ((row % count) + count) % count;
-            const lateral = halfWidths[i] - 1.0 + hashNoise(seed * 2.3) * 2.2;
-            const offset = side * lateral;
-            const onAsphalt = lateral <= halfWidths[i];
-            const y = onAsphalt
-                ? ys[i] + 0.02 - offset * bankSlope[i]
-                : groundY(track, opts.sampler, i, offset) + 0.02;
-            matrix.makeRotationY(hashNoise(seed * 3.7) * Math.PI);
-            matrix.setPosition(xs[i] + nx[i] * offset + track.tx[i] * (hashNoise(seed * 5.1) - 0.5) * 3, y, zs[i] + nz[i] * offset + track.tz[i] * (hashNoise(seed * 5.1) - 0.5) * 3);
-            mesh.setMatrixAt(n++, matrix);
-        }
-    }
-
-    finishInstanced(mesh, n, false);
-
-    return mesh;
-}
-
 // ── Градски стени ────────────────────────────────────────────────────────
 
 /**
@@ -2288,7 +3213,7 @@ function buildMarbles(track, opts) {
  *
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {{sign: number, from: number, to: number, outerOffset: (row: number) => number}} pit
+ * @param {{sign: number, from: number, to: number, garages: [number, number], outerOffset: (row: number) => number}} pit
  * @param {object} opts
  * @returns {THREE.Object3D[]}
  */
@@ -2296,37 +3221,109 @@ function buildStreetWalls(track, circuit, pit, opts) {
     const baseAt = (i) => track.halfWidths[i] + 1.45;
     const groundFn = (row, i, offset) => groundY(track, opts.sampler, i, offset);
 
+    const high = HIGH_PITS[track.slug] !== undefined && track.pitLane !== null;
     const nonPitFn = (row, i) => -pit.sign * baseAt(i);
     // Откъм питовете: следва външния ръб на питлейна в неговия диапазон.
     const pitFn = (row, i) => {
         const wrapped = row > track.count / 2 ? row - track.count : row;
         if (wrapped > pit.from && wrapped < pit.to) {
-            return pit.outerOffset(wrapped) + pit.sign * 0.9;
+            // High pits: where the car is held (track.js buildWallOffsets), a hand's width behind the pit wall whose two ends it meets.
+            return high ? pit.sign * ((pit.sign > 0 ? track.wallRight : track.wallLeft)[i] + 0.12) : pit.outerOffset(wrapped) + pit.sign * 0.9;
         }
         return pit.sign * baseAt(i);
     };
+    // Pits high over the road below: along the lane's edge the walls ran down
+    // the slope to it, so they close the lane off beside the road instead.
+    const walled = [
+        [nonPitFn, 0, track.count],
+        // An even row first: the tubes stand on every second one.
+        high ? [pitFn, track.pitLane.wallTo - (track.pitLane.wallTo % 2), track.count + track.pitLane.wallFrom] : [pitFn, 0, track.count],
+    ];
 
+    // On STRUCTURE_GUARD.streetGuardCircuits the fence's level per 4 m quad on this build (streetFenceKey: the near
+    // level or a streetFenceSegments level, marked where the toggle draws the rail), one batch per key, and the tubes;
+    // every other street circuit keeps W2's walls: one fence batch on the shared painted-post texture (no entry for
+    // setRescueStructures) and a square post on every row.
+    const { guarded } = opts;
+    // Tier R draws the rail alone on every level: its build gives 'faint' and a phone's 'rail' no batch of their own.
+    // Nor has 'rail' one where visuals v2 are off: that look stays as it was.
+    const levelAt = (row) => {
+        const key = guarded ? streetFenceKey(STRUCTURE_GUARD, track.slug, row * track.spacing, opts.lowPower) : 'w2';
+
+        return (opts.rescue && key === 'faint') || ((opts.rescue || !opts.visualsV2) && key === 'rail') ? 'empty' : key;
+    };
     const walls = [];
-    const fences = [];
-    for (const offsetFn of [nonPitFn, pitFn]) {
-        for (const [a, b] of chunkRows(0, track.count)) {
-            walls.push(wallGeometry(track, a, b, offsetFn, 0.95, DECOR.pitWallTop, DECOR.pitWallBottom, -0.35, { uvTile: 2, groundFn }));
-            fences.push(fenceGeometry(track, a, b, offsetFn, 0.95, 3.6, groundFn));
+    const fences = { empty: [], faint: [], w2: [] };
+    for (const [offsetFn, first, end] of walled) {
+        for (const [a, b] of chunkRows(first, end)) {
+            walls.push(concreteWallGeometry(track, a, b, offsetFn, 0.95, groundFn));
+            const fence = fenceGeometry(track, a, b, offsetFn, 0.95, 3.6, groundFn);
+            const runs = streetFenceRuns(levelAt, a, b);
+            if (runs.length === 1) {
+                (fences[runs[0].level] ??= []).push(fence);
+                continue;
+            }
+            for (const run of runs) {
+                (fences[run.level] ??= []).push(stripRows(fence, run.from - a, run.to - a));
+            }
+            fence.dispose();
         }
     }
 
-    const wallMesh = batchChunks(walls, concreteMaterial(opts, { roughness: 0.8 }), { castShadow: opts.castShadow });
-    const fenceBatch = batchChunks(fences, fenceMaterial(opts), { castShadow: false });
+    if (high) {
+        // The quay's edge: a parapet round the two mouths of the lane, from the garages in to the wall beside the road.
+        const { from, to } = pit;
+        const edge = (row, i) => (row <= from || row >= to ? pitFn(row, i) + pit.sign * 0.15 : pit.outerOffset(row) + pit.sign * 0.35);
+        const ground = (row, i, offset) => track.ys[i] - offset * track.bankSlope[i] - 0.4;
+        for (const [a, b] of [[from, pit.garages[0]], [pit.garages[1], to]]) {
+            walls.push(concreteWallGeometry(track, a, b, edge, 1.35, ground));
+        }
+    }
+
+    const wallMaterial = concreteMaterial(opts, { roughness: 0.8 });
+    wallMaterial.color.multiplyScalar(opts.flood.wall);
+    const levels = Object.keys(fences).filter((level) => fences[level].length > 0);
+    const fenceMats = levels.map((level) => (level === 'w2' ? fenceMaterial(opts) : streetFenceMaterial(opts, level)));
+    // Inside the tunnel the barriers darken with the gallery (by aAlong).
+    if (opts.tunnelLight) {
+        applyTunnelOpenness(wallMaterial, track, opts.tunnelLight, { space: 'along' });
+        for (const fenceMat of fenceMats) {
+            applyTunnelOpenness(fenceMat, track, opts.tunnelLight, { space: 'along' });
+        }
+    }
+    const wallMesh = batchChunks(walls, wallMaterial, { castShadow: opts.castShadow });
+    const fenceBatches = levels.map((level, k) => batchChunks(fences[level], fenceMats[k], { castShadow: false }));
     const poles = buildFencePoles(
         track,
-        [
-            { from: 0, to: track.count - 1, offsetFn: (i) => nonPitFn(i, i) },
-            { from: 0, to: track.count - 1, offsetFn: (i) => pitFn(i, i) },
-        ],
-        opts
+        walled.map(([offsetFn, first, end]) => ({ from: first, to: end - 1, offsetFn: (i) => offsetFn(i, i) })),
+        opts,
+        opts.tunnelLight,
+        guarded
     );
 
-    return [wallMesh, fenceBatch, poles];
+    return [wallMesh, ...fenceBatches, poles];
+}
+
+/**
+ * Rows r0..r1 (counted from the strip's first row) of a wallGeometry strip,
+ * vertex for vertex as in the whole strip, normals included, so a cut
+ * between two levels changes nothing on either side of it.
+ *
+ * @param {THREE.BufferGeometry} strip
+ * @param {number} r0
+ * @param {number} r1
+ * @returns {THREE.BufferGeometry}
+ */
+function stripRows(strip, r0, r1) {
+    const part = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(strip.attributes)) {
+        const size = attribute.itemSize;
+        part.setAttribute(name, new THREE.BufferAttribute(attribute.array.slice(r0 * 2 * size, (r1 + 1) * 2 * size), size, attribute.normalized));
+    }
+    part.setIndex(new THREE.BufferAttribute(strip.index.array.slice(r0 * 6, r1 * 6).map((v) => v - r0 * 2), 1));
+    part.computeBoundingSphere();
+
+    return part;
 }
 
 // ── Тунел, маршали, прожектори, хеликоптер ───────────────────────────────
@@ -2355,7 +3352,14 @@ function buildTunnel(track, cfg, opts) {
     const wallOffset = half + 1.6;
     const height = 4.6;
 
+    // Own material: the openness patch tests two portal planes (a wedge), so it
+    // must never be shared with concrete outside the gallery. No patch in
+    // rescue (opts.tunnelLight null). The portal headers stay unpatched: their
+    // inner face is ≤ 0.5 m inside, where the openness is still ≥ 0.997.
     const concrete = concreteMaterial(opts, { roughness: 0.85 });
+    if (opts.tunnelLight) {
+        applyTunnelOpenness(concrete, track, cfg);
+    }
 
     for (const s of [-1, 1]) {
         const wall = new THREE.Mesh(
@@ -2379,11 +3383,18 @@ function buildTunnel(track, cfg, opts) {
     group.add(ceiling);
 
     // Светещата лента по тавана — емисивна ×2.5 → bloom на десктоп, видима
-    // и в мъглата на телефон.
+    // и в мъглата на телефон. With FEATURE_GAME_VISUALS_V2 a neutral LED (O4):
+    // TUNNEL_LIGHT's colour at the luminance the old orange halogen strip had
+    // (0.55), so bloom is unchanged; without it the halogen strip as before.
+    const led = TUNNEL_LIGHT.color;
     const glow = new THREE.Mesh(
         stripGeometry(track, rowFrom + 1, rowTo - 1, -0.4, 0.4, height - 0.08, { color: 0xffffff }),
-        new THREE.MeshStandardMaterial({ color: 0x1a1208, emissive: 0xffb45e, emissiveIntensity: 2.5, roughness: 0.5, side: THREE.DoubleSide })
+        opts.visualsV2
+            ? new THREE.MeshStandardMaterial({ color: 0x121212, emissive: new THREE.Color().setRGB(led[0] * 0.55, led[1] * 0.55, led[2] * 0.55), emissiveIntensity: 2.5, roughness: 0.5, side: THREE.DoubleSide })
+            : new THREE.MeshStandardMaterial({ color: 0x1a1208, emissive: 0xffb45e, emissiveIntensity: 2.5, roughness: 0.5, side: THREE.DoubleSide })
     );
+    // Its colours are white already: tier P reads them, for the pit wall's program.
+    glow.material.vertexColors = opts.phone;
     group.add(glow);
 
     // Портални рамки на двата края.
@@ -2408,9 +3419,10 @@ function buildTunnel(track, cfg, opts) {
  *
  * @param {import('./track.js').Track} track
  * @param {object} sampler
+ * @param {boolean} phone Tier P (makeFlagMaterial)
  * @returns {{group: THREE.Group, posts: Array<{index: number, pivot: THREE.Group, panel: THREE.MeshStandardMaterial}>}}
  */
-function buildMarshalPosts(track, sampler) {
+function buildMarshalPosts(track, sampler, phone) {
     const group = new THREE.Group();
     const posts = [];
 
@@ -2432,7 +3444,7 @@ function buildMarshalPosts(track, sampler) {
     const flagGeometry = mergeGeometries([poleFlat, clothFlat], false);
     poleFlat.dispose();
     clothFlat.dispose();
-    const flagMaterial = makeFlagMaterial(null, { vertexColors: true, width: 0.6 });
+    const flagMaterial = makeFlagMaterial(null, { vertexColors: true, width: 0.6, phone });
 
     const panelGeometry = new THREE.PlaneGeometry(0.5, 0.35);
 
@@ -2484,8 +3496,50 @@ function buildMarshalPosts(track, sampler) {
     return { group, posts };
 }
 
+/** The desert circuits whose lamps stand every 60 m instead of 120 (step 7 W6 N1). */
+const CLOSE_LAMPS = ['bahrain', 'losail'];
+
 /**
- * Прожекторните кули на нощните писти: пилони на ~120 m с греещи глави.
+ * Where a mast may stand for the real light of its row: [side against the
+ * light's, metres beyond the road's edge, rows further on]. It takes the first
+ * place that is free of houses, stands and water and has no other part of the
+ * lap nearer than its own (24 m are enough). A lens of the TV director stands
+ * beside the road up to 16 m out (tvDirector.js PLACE): from 24 m no mast comes
+ * within 8 m of one, whichever post it chooses (a lens on a roof may stand
+ * farther out: decor-signage-selftest measures every lens of the lap it
+ * ships); at the lights' own 11 m one stood 5 m before 38 of them. By the pits 24.5 m is just behind the garages' back wall. The
+ * last place, before a row of houses, lies between the rows of two posts.
+ */
+const MAST_PLACES = [[1, 24.5, 0], [-1, 24.5, 0], [1, 27.5, 0], [-1, 27.5, 0], [1, 14, 3]];
+
+/**
+ * @typedef {object} NightLamp A lamp one sees, for nightLights.js and the Strip's signs
+ * @property {number} x
+ * @property {number} y The lamp's own height
+ * @property {number} z
+ * @property {number} index The row it lights
+ * @property {{x: number, y: number, z: number}} [light] Where the real light hangs, one pole's length lower: its pools on the road were tuned from there
+ * @property {boolean} [glowOnly] No real light: only its glow and its cone
+ */
+
+/**
+ * Whether a plan point lies in an outline (even-odd).
+ *
+ * @param {number[][]} ring
+ * @param {number} x
+ * @param {number} z
+ * @returns {boolean}
+ */
+function insideOutline(ring, x, z) {
+    return ring.reduce((inside, [ax, az], i) => {
+        const [bx, bz] = ring[(i || ring.length) - 1];
+
+        return inside !== (az > z !== bz > z && x < ((bx - ax) * (z - az)) / (bz - az) + ax);
+    }, false);
+}
+
+/**
+ * Прожекторните кули на нощните писти: пилони с греещи глави.
  * Самата светлина е сборният directional в Game — кулите са визията ѝ;
  * на десктоп bloom-ът (threshold 1.0) подпалва главите. Позициите на главите
  * се връщат за ореолите/конусите (nightLights).
@@ -2493,12 +3547,14 @@ function buildMarshalPosts(track, sampler) {
  * @param {import('./track.js').Track} track
  * @param {{from: number, to: number, sign: number}} pit Диапазонът на пит комплекса
  * @param {boolean} hasGrandstands Стартови трибуни (mesh.js) на -pit.sign страната
+ * @param {Array<{ring: number[][]}>} stands computeGrandstandBounds'
  * @param {object} opts
- * @returns {{group: THREE.Group, towers: Array<{x: number, y: number, z: number, dirX: number, dirZ: number, index: number, side: number}>}}
+ * @returns {{group: THREE.Group, towers: NightLamp[]}}
  */
-function buildFloodlightTowers(track, pit, hasGrandstands, opts) {
+function buildFloodlightTowers(track, pit, hasGrandstands, stands, opts) {
     const group = new THREE.Group();
-    const every = Math.max(1, Math.round(120 / track.spacing));
+    const close = CLOSE_LAMPS.includes(track.slug);
+    const every = Math.max(1, Math.round((close ? 60 : 120) / track.spacing));
     const count = Math.ceil(track.count / every);
     const towers = [];
 
@@ -2507,7 +3563,7 @@ function buildFloodlightTowers(track, pit, hasGrandstands, opts) {
     pole.translate(0, 6.8, 0);
     const poles = new THREE.InstancedMesh(
         pole,
-        new THREE.MeshStandardMaterial({ color: 0x3a3e46, metalness: 0.4, roughness: 0.6 }),
+        new THREE.MeshStandardMaterial({ color: new THREE.Color(0x3a3e46).multiplyScalar(opts.flood.post), metalness: 0.4, roughness: 0.6 }),
         count
     );
 
@@ -2529,7 +3585,7 @@ function buildFloodlightTowers(track, pit, hasGrandstands, opts) {
     const quaternion = new THREE.Quaternion();
     const scale = new THREE.Vector3(1, 1, 1);
 
-    // Пит зоната в увити редове (както buildDistanceMarkers в mesh.js) —
+    // Пит зоната в увити редове (редове спрямо ред 0, може да е отрицателно) —
     // кула на half+11 би стояла точно между питлейна и фасадата на гаражите.
     const inPit = (i) => {
         const wrapped = i > track.count / 2 ? i - track.count : i;
@@ -2549,35 +3605,54 @@ function buildFloodlightTowers(track, pit, hasGrandstands, opts) {
         (inPit(i) && side === pit.sign) ||
         (hasGrandstands && side === -pit.sign && inGrandstand(i));
 
+    // A shore lies in the track file's own axes, z mirrored.
+    const built = [
+        ...stands.map(({ ring }) => ring),
+        ...(track.landmarks?.buildings ?? []),
+        ...opts.scenery.filter(([kind]) => kind === 'water').map((row) => (row[9] ?? []).map(([x, z]) => [x, -z])),
+    ];
+    /** The ground `reach` metres beyond the road's edge. */
+    const footAt = (i, side, reach) => {
+        const offset = side * (track.halfWidths[i] + reach);
+        return new THREE.Vector3(track.xs[i] + track.nx[i] * offset, groundY(track, opts.sampler, i, offset), track.zs[i] + track.nz[i] * offset);
+    };
+    /** The foot of a mast on one of MAST_PLACES for a light of row i, or null where it cannot stand. */
+    const mastAt = (i, side, [turn, reach, on]) => {
+        const foot = footAt((i + on) % track.count, turn * side, reach);
+        const taken = built.some((ring) => insideOutline(ring, foot.x, foot.z))
+            || track.xs.some((x, r) => Math.hypot(x - foot.x, track.zs[r] - foot.z) - track.halfWidths[r] < Math.min(24, reach - 0.5));
+        return taken ? null : foot;
+    };
+
     let placed = 0;
-    let slot = 0;
-    for (let i = 0; i < track.count && placed < count; i += every) {
+    for (let slot = 0; slot < count; slot++) {
+        const i = slot * every;
+        // A lamp between two of the old rhythm, on the side across from the one before it.
+        const glowOnly = close && slot % 2 === 1;
         // Редуваме страните по слота (не по placed — пропуснат ред да не
         // разбърква редуването); заета страна → отсрещната, двете заети
         // (стартовата права: пит + трибуна) → без кула на този ред.
-        let side = slot % 2 === 0 ? 1 : -1;
-        slot++;
+        let side = (close ? (slot + 1) >> 1 : slot) % 2 === 0 ? 1 : -1;
         if (blocked(i, side)) {
             side = -side;
             if (blocked(i, side)) {
                 continue;
             }
         }
-        const offset = side * (track.halfWidths[i] + 11);
-        const dirX = -track.nx[i] * side;
-        const dirZ = -track.nz[i] * side;
-
-        position.set(
-            track.xs[i] + track.nx[i] * offset,
-            groundY(track, opts.sampler, i, offset),
-            track.zs[i] + track.nz[i] * offset
-        );
+        const light = footAt(i, side, 11);
+        // The last place is for the lights' own masts: a new one there would stand 48 m from the next.
+        const foot = MAST_PLACES.slice(0, glowOnly ? -1 : undefined).reduce((found, place) => found ?? mastAt(i, side, place), null);
+        if (glowOnly && !foot) {
+            continue;
+        }
+        position.copy(foot ?? light);
         // Главата гледа към трасето.
-        quaternion.setFromAxisAngle(UP, Math.atan2(dirX, dirZ));
+        quaternion.setFromAxisAngle(UP, Math.atan2(track.xs[i] - position.x, track.zs[i] - position.z));
         matrix.compose(position, quaternion, scale);
         poles.setMatrixAt(placed, matrix);
         heads.setMatrixAt(placed, matrix);
-        towers.push({ x: position.x, y: position.y + 14.1, z: position.z, dirX, dirZ, index: i, side });
+        light.y += 14.1;
+        towers.push({ x: position.x, y: position.y + 14.1, z: position.z, index: i, ...(glowOnly ? { glowOnly } : { light }) });
         placed++;
     }
 
@@ -2650,7 +3725,7 @@ function buildHelicopter(track, sampler, opts) {
     body.add(rotor);
     const disc = new THREE.Mesh(
         new THREE.CircleGeometry(4.5, 24),
-        new THREE.MeshBasicMaterial({ color: 0x23262e, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: 0x23262e, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true })
     );
     disc.rotation.x = -Math.PI / 2;
     disc.position.y = 1.34;
@@ -2672,7 +3747,7 @@ function buildHelicopter(track, sampler, opts) {
         coneGeometry.rotateX(-Math.PI / 2); // върхът към −z → lookAt насочва оста
         cone = new THREE.Mesh(
             coneGeometry,
-            new THREE.MeshBasicMaterial({ color: 0xffe9c8, transparent: true, opacity: 0.06, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false })
+            new THREE.MeshBasicMaterial({ color: 0xffe9c8, transparent: true, opacity: 0.06, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, forceSinglePass: true, fog: false })
         );
         cone.frustumCulled = false;
         group.add(cone);
@@ -2732,10 +3807,14 @@ function buildHelicopter(track, sampler, opts) {
  * пит зоната (на Монца и Зандвоорт най-дългата права Е стартовата — кулата
  * на моста иначе стъпва в питлейна).
  *
+ * The deck's two long faces carry a band of brand boards (`banners`, built
+ * into the hoardings batch): one for the cars arriving, one for the mirrors
+ * and the TV cameras behind.
+ *
  * @param {import('./track.js').Track} track
  * @param {{from: number, to: number}} pit Диапазонът на пит комплекса в редове
  * @param {object} opts
- * @returns {THREE.Mesh|null}
+ * @returns {{mesh: THREE.Mesh, banners: import('./hoardings.js').Banner[]}|null}
  */
 function buildFootbridge(track, pit, opts) {
     const { count } = track;
@@ -2798,18 +3877,65 @@ function buildFootbridge(track, pit, opts) {
     mesh.rotation.y = Math.atan2(track.tx[i], track.tz[i]);
     mesh.castShadow = opts.castShadow;
     mesh.receiveShadow = true;
+    markOverhead([mesh], {
+        x: track.xs[i],
+        z: track.zs[i],
+        dirX: track.tx[i],
+        dirZ: track.tz[i],
+        halfAlong: 1.3,
+        halfAcross: span / 2,
+        bottom: track.ys[i] + deckY - 0.45,
+        top: track.ys[i] + deckY + 1.4,
+    });
+    opts.sightRecords.footbridge = i;
 
-    return mesh;
+    // Deck faces at ±1.3 m along t; the boards stand 4 cm proud of them. Seen
+    // from face side f (−1: the arriving cars), the viewer's right is −f·n.
+    const end = (f, s) => [
+        track.xs[i] + track.tx[i] * f * 1.34 + track.nx[i] * s,
+        track.ys[i] + deckY - 0.45,
+        track.zs[i] + track.tz[i] * f * 1.34 + track.nz[i] * s,
+    ];
+    const banners = [-1, 1].map((f) => [end(f, (f * span) / 2), end(f, (-f * span) / 2)]);
+
+    return { mesh, banners };
 }
 
 /**
+ * The crossover's deck and parapets (m, under / over the upper road's
+ * centreline height) and colours (RB-FLASH structures guard, step 7 W3a STR).
+ *
+ * WHY so thin: Suzuka's grade separation is 3.97 m (track data, frozen),
+ * and the chase camera rides 3.35-3.5 m over the lower road
+ * (camera.js CHASE_TUNING, owner-approved). The old 1.3 m girder hung
+ * 1.4 m under the upper road, so the camera flew through it: its faces
+ * popped in and out at the near plane and the top of the frame read 10-11
+ * transitions a second (szb, W3a BASE). A 10 cm slab right under the
+ * surface keeps its underside 3.85 m over the lower road, above the camera;
+ * the fascias start at the slab and stand as parapets over the upper road.
+ * One flat tone for slab and fascias: the lower road sees one edge in and
+ * one out, not light-dark-light bands.
+ *
+ * WHY so wide and long: the upper road's armco stood on its sim walls,
+ * 6 m past the old girder, at the camera's height over the lower road (its
+ * rails 0.2-1.2 m above the camera there), so the camera still swept under
+ * two barriers on every pass (4 transitions with no bridge at all, lab
+ * str-dbridge). The deck now spans the upper road wall to wall and the
+ * whole width of the lower road's corridor along it; its parapets stand on
+ * the upper road's walls, so they are the barrier there (trackside.js leaves
+ * those rows to them) and the barrier the player sees is still the one the
+ * car hits. maxHalf caps the length on a near-parallel crossing.
+ */
+const CROSSOVER_DECK = Object.freeze({ deck: 0.1, deckColor: 0x666b72, parapet: 0.95, fasciaColor: 0x737981, maxHalf: 40 });
+
+/**
  * Грейд-сепарации, детектирани от самопресичането на трасето в план — на
- * практика мостът на осмицата на Сузука. Строи греда под горното платно и
+ * практика мостът на осмицата на Сузука. Строи плоча под горното платно и
  * два пилона край долното; връща и редовете (аудио slapback под моста).
  *
  * @param {import('./track.js').Track} track
  * @param {object} opts
- * @returns {{meshes: THREE.Object3D[], crossings: Array<{index: number, lower: number, x: number, z: number}>}}
+ * @returns {{meshes: THREE.Object3D[], crossings: Array<{index: number, lower: number, x: number, z: number, deck: CrossoverDeck|null}>}}
  */
 function buildCrossoverBridges(track, opts) {
     const { xs, ys, zs, count, halfWidths } = track;
@@ -2857,6 +3983,7 @@ function buildCrossoverBridges(track, opts) {
     }
 
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 0.75 });
+    const { deck, deckColor, parapet, fasciaColor } = CROSSOVER_DECK;
 
     for (const crossing of found) {
         const up = crossing.upper;
@@ -2864,20 +3991,33 @@ function buildCrossoverBridges(track, opts) {
         const upHalf = halfWidths[up];
         const gap = ys[up] - ys[low];
         const parts = [];
+        // Wall to wall across the upper road; along it, the whole width of the
+        // lower road's corridor (two strips at angle θ overlap over
+        // wUp·|cot θ| + wLow / sin θ along the first), and a row of margin.
+        const wallUp = Math.max(track.wallLeft[up], track.wallRight[up]);
+        const wallLow = Math.max(track.wallLeft[low], track.wallRight[low]);
+        const sin = Math.max(0.2, Math.abs(cross2(track.tx[up], track.tz[up], track.tx[low], track.tz[low])));
+        const cos = Math.abs(track.tx[up] * track.tx[low] + track.tz[up] * track.tz[low]);
+        const halfAlong = Math.min(CROSSOVER_DECK.maxHalf, (wallUp * cos) / sin + wallLow / sin + track.spacing);
+        const halfAcross = wallUp + 0.3;
 
-        // Греда под горното платно, по неговата посока.
-        const girder = new THREE.BoxGeometry(upHalf * 2 + 3.5, 1.3, 26);
-        girder.translate(0, -0.75, 0);
-        paintGeometryFlat(girder, 0x5c6168);
+        // The deck under the upper road, along it: a thin slab right under
+        // the surface (CROSSOVER_DECK: the chase camera passes under it).
+        const girder = new THREE.BoxGeometry(halfAcross * 2, deck, halfAlong * 2);
+        girder.translate(0, -0.02 - deck / 2, 0);
+        paintGeometryFlat(girder, deckColor);
         parts.push(girder);
 
-        // Странични фасции — четат се като мост от долния път.
+        // Странични фасции — четат се като мост от долния път; their
+        // bottom is the deck's, their top a parapet over the upper road,
+        // their inner face on its sim wall.
         for (const s of [-1, 1]) {
-            const fascia = new THREE.BoxGeometry(0.3, 1.7, 26);
-            fascia.translate(s * (upHalf + 1.9), -0.2, 0);
-            paintGeometryFlat(fascia, 0x9aa0a8);
+            const fascia = new THREE.BoxGeometry(0.3, parapet + 0.02 + deck, halfAlong * 2);
+            fascia.translate(s * (wallUp + 0.15), (parapet - 0.02 - deck) / 2, 0);
+            paintGeometryFlat(fascia, fasciaColor);
             parts.push(fascia);
         }
+        crossing.deck = { x: xs[up], z: zs[up], dirX: track.tx[up], dirZ: track.tz[up], halfAlong, halfAcross, road: ys[up] };
 
         const geometry = mergeGeometries(parts, false);
         for (const part of parts) {
@@ -2893,13 +4033,27 @@ function buildCrossoverBridges(track, opts) {
         bridge.rotation.y = Math.atan2(track.tx[up], track.tz[up]);
         bridge.castShadow = opts.castShadow;
         bridge.receiveShadow = true;
+        // The deck (not the pillars beside the lower road) is what the lower
+        // road drives under. The footprint stays the old girder's 26 m along
+        // the UPPER road: cockpitShadeProbe reads it in plan, so a larger one
+        // would also shade a car driving on top for longer.
+        markOverhead([bridge], {
+            x: xs[up],
+            z: zs[up],
+            dirX: track.tx[up],
+            dirZ: track.tz[up],
+            halfAlong: 13,
+            halfAcross: upHalf + 2.05,
+            bottom: ys[up] - 0.02 - deck,
+            top: ys[up] + parapet,
+        });
         meshes.push(bridge);
 
-        // Пилони край долното платно, до опорите на гредата.
+        // Пилони край долното платно, behind its walls (the barrier there).
         const pillarGeo = [];
         for (const s of [-1, 1]) {
-            const pillar = new THREE.BoxGeometry(1.3, gap - 1.6, 1.3);
-            pillar.translate(s * (halfWidths[low] + 2.6), (gap - 1.6) / 2, 0);
+            const pillar = new THREE.BoxGeometry(1.3, gap - 0.02 - deck, 1.3);
+            pillar.translate(s * (wallLow + 0.8), (gap - 0.02 - deck) / 2, 0);
             paintGeometryFlat(pillar, 0x6e747c);
             pillarGeo.push(pillar);
         }
@@ -2918,238 +4072,14 @@ function buildCrossoverBridges(track, opts) {
 
     return {
         meshes,
-        crossings: found.map((f) => ({ index: f.upper, lower: f.lower, x: f.x, z: f.z })),
+        // deck: its plan rectangle and the upper road's level, for trackside.js (no armco under the parapets).
+        crossings: found.map((f) => ({ index: f.upper, lower: f.lower, x: f.x, z: f.z, deck: f.deck ?? null })),
     };
 }
 
 /** z-компонент на 2D векторно произведение. */
 function cross2(ax, az, bx, bz) {
     return ax * bz - az * bx;
-}
-
-// ── Ориентири ────────────────────────────────────────────────────────────
-
-/**
- * Локалната рамка на пристанището: център, ориентация по трасето и превръщане
- * на световни координати в локални (u напречно, v по протежение). Същата
- * рамка ползва и terrain.js за снишаването на терена под водата.
- *
- * @param {import('./track.js').Track} track
- * @param {{along: number, side: number, dist: number, width: number, depth: number, waterY: number}} cfg
- */
-function harborFrame(track, cfg) {
-    const p = pointAt(track, cfg.along);
-    const cx = p.x + p.nx * cfg.side * cfg.dist;
-    const cz = p.z + p.nz * cfg.side * cfg.dist;
-
-    return {
-        cx,
-        cz,
-        halfW: cfg.width / 2,
-        halfD: cfg.depth / 2,
-        waterY: cfg.waterY,
-        yaw: Math.atan2(p.tx, p.tz),
-        toLocal(x, z) {
-            const dx = x - cx;
-            const dz = z - cz;
-            return {
-                u: dx * p.nx + dz * p.nz,
-                v: dx * p.tx + dz * p.tz,
-            };
-        },
-    };
-}
-
-/**
- * Пристанището на Монако: вода с движещи се вълни и бели яхти. Десктоп —
- * Water (планарно отражение, 512² RT) с процедурна нормална карта, пропускано
- * когато камерата е далече (>450 m) или гледа настрани; телефон — обикновена
- * плоскост със същата анимирана нормала, без втори pass.
- *
- * @param {import('./track.js').Track} track
- * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {object} opts
- * @returns {{group: THREE.Group, animate: (dt: number) => void, disposables: Array<{dispose: () => void}>}}
- */
-function buildHarbor(track, circuit, opts) {
-    const cfg = circuit.landmark;
-    const frame = harborFrame(track, cfg);
-    const group = new THREE.Group();
-    const disposables = [];
-
-    // Ширината ляга по нормалата на трасето, дълбочината — по тангентата
-    // (същата рамка като harborFrame.toLocal, за да съвпадне с терена).
-    const waterGeometry = new THREE.PlaneGeometry(cfg.width, cfg.depth);
-    waterGeometry.rotateX(-Math.PI / 2);
-
-    const normals = makeWaterNormals();
-    const sunDir = sunDirectionOf(circuit);
-    let water;
-    let tick;
-
-    if (!opts.lowPower) {
-        water = new Water(waterGeometry, {
-            textureWidth: 512,
-            textureHeight: 512,
-            waterNormals: normals,
-            sunDirection: sunDir,
-            sunColor: circuit.atmosphere?.sunColor ?? 0xffffff,
-            waterColor: DECOR.water,
-            distortionScale: 2.5,
-            // Мъглата на атмосферата е кръпка по материалите на three; чуждият
-            // ShaderMaterial на Water стои извън нея.
-            fog: false,
-        });
-        water.material.uniforms.size.value = 6;
-
-        // Огледалният pass е пълен втори рендер на сцената: само когато
-        // пристанището е близо и в полезрението.
-        const inner = water.onBeforeRender;
-        const toWater = new THREE.Vector3();
-        const forward = new THREE.Vector3();
-        water.onBeforeRender = (renderer, scene, camera) => {
-            toWater.set(frame.cx, cfg.waterY, frame.cz).sub(camera.position);
-            const dist = toWater.length();
-            camera.getWorldDirection(forward);
-            if (dist > 450 || toWater.divideScalar(Math.max(dist, 1e-3)).dot(forward) < -0.2) {
-                return;
-            }
-            inner(renderer, scene, camera);
-        };
-
-        const target = water.material.uniforms.mirrorSampler.value.renderTarget;
-        disposables.push({
-            dispose() {
-                target?.dispose();
-                normals.dispose();
-            },
-        });
-        tick = (dt) => {
-            water.material.uniforms.time.value += dt * 0.6;
-        };
-    } else {
-        normals.repeat.set(8, 10);
-        water = new THREE.Mesh(
-            waterGeometry,
-            new THREE.MeshStandardMaterial({ color: DECOR.water, metalness: 0.4, roughness: 0.15, normalMap: normals, normalScale: new THREE.Vector2(0.35, 0.35) })
-        );
-        tick = (dt) => {
-            normals.offset.x = (normals.offset.x + dt * 0.02) % 1;
-            normals.offset.y = (normals.offset.y + dt * 0.013) % 1;
-        };
-    }
-    water.rotation.y = frame.yaw;
-    water.position.set(frame.cx, cfg.waterY, frame.cz);
-    group.add(water);
-
-    // Яхтите: корпус + кабина в една геометрия, инстанцирани из залива.
-    const hull = new THREE.BoxGeometry(3.2, 1.4, 11);
-    hull.translate(0, 0.7, 0);
-    const cabin = new THREE.BoxGeometry(2.2, 1.3, 4.2);
-    cabin.translate(0, 2.0, -0.8);
-    const yachtGeometry = mergeGeometries([hull, cabin], false);
-    hull.dispose();
-    cabin.dispose();
-
-    const capacity = 14;
-    const yachts = new THREE.InstancedMesh(
-        yachtGeometry,
-        new THREE.MeshStandardMaterial({ color: DECOR.yacht, metalness: 0.2, roughness: 0.4 }),
-        capacity
-    );
-
-    const matrix = new THREE.Matrix4();
-    const quaternion = new THREE.Quaternion();
-    const position = new THREE.Vector3();
-    const scale = new THREE.Vector3();
-    const p = pointAt(track, cfg.along);
-
-    for (let n = 0; n < capacity; n++) {
-        // u по нормалата (ширината на залива), v по тангентата (дълбочината).
-        const u = (hashNoise(n * 3.1) - 0.5) * (cfg.width - 40);
-        const v = (hashNoise(n * 7.7) - 0.5) * (cfg.depth - 40);
-        const s = 0.7 + hashNoise(n * 5.3) * 0.8;
-
-        position.set(
-            frame.cx + p.nx * u + p.tx * v,
-            cfg.waterY,
-            frame.cz + p.nz * u + p.tz * v
-        );
-        quaternion.setFromAxisAngle(UP, hashNoise(n * 11.3) * Math.PI * 2);
-        scale.set(s, s, s);
-        yachts.setMatrixAt(n, matrix.compose(position, quaternion, scale));
-    }
-
-    finishInstanced(yachts, capacity, false);
-    group.add(yachts);
-
-    return { group, animate: tick, disposables };
-}
-
-/**
- * Посоката към слънцето по конвенцията на Game.#setupEnvironment
- * (setFromSphericalCoords(1, 90°−elevation, azimuth)).
- *
- * @param {import('./circuits.js').CircuitStyle} circuit
- * @returns {THREE.Vector3}
- */
-function sunDirectionOf(circuit) {
-    const atmosphere = circuit.atmosphere ?? {};
-    const phi = THREE.MathUtils.degToRad(90 - (atmosphere.sunElevation ?? 45));
-    const theta = THREE.MathUtils.degToRad(atmosphere.sunAzimuth ?? 140);
-
-    return new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
-}
-
-/**
- * Безшевна нормална карта на вода: шест сумирани синусоиди с цели периоди
- * по плочката (256²), без DOM.
- *
- * @returns {THREE.DataTexture}
- */
-function makeWaterNormals() {
-    const size = 256;
-    const waves = [
-        [3, 1, 0.9], [1, 4, 0.7], [5, 3, 0.5], [2, -5, 0.45], [7, 2, 0.3], [-4, 6, 0.25],
-    ];
-    const height = new Float32Array(size * size);
-    for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-            let h = 0;
-            for (const [kx, ky, amp] of waves) {
-                h += Math.sin(((kx * x + ky * y) / size) * Math.PI * 2) * amp;
-            }
-            height[y * size + x] = h * 0.5 + 0.5;
-        }
-    }
-
-    const data = new Uint8Array(size * size * 4);
-    for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-            const l = height[y * size + ((x + size - 1) % size)];
-            const r = height[y * size + ((x + 1) % size)];
-            const d = height[((y + size - 1) % size) * size + x];
-            const u = height[((y + 1) % size) * size + x];
-            const nx = (l - r) * 6;
-            const ny = (d - u) * 6;
-            const len = Math.hypot(nx, ny, 1);
-            const o = (y * size + x) * 4;
-            data[o] = Math.round((nx / len * 0.5 + 0.5) * 255);
-            data[o + 1] = Math.round((ny / len * 0.5 + 0.5) * 255);
-            data[o + 2] = Math.round((1 / len * 0.5 + 0.5) * 255);
-            data[o + 3] = 255;
-        }
-    }
-
-    const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.magFilter = THREE.LinearFilter;
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
-    texture.generateMipmaps = true;
-    texture.needsUpdate = true;
-
-    return texture;
 }
 
 /**
@@ -3160,9 +4090,10 @@ function makeWaterNormals() {
  * @param {import('./track.js').Track} track
  * @param {{sign: number}} pit
  * @param {object} sampler
+ * @param {boolean} phone Tier P (makeFlagMaterial)
  * @returns {{group: THREE.Group, animate: (dt: number) => void}}
  */
-function buildStartFlags(track, pit, sampler) {
+function buildStartFlags(track, pit, sampler, phone) {
     const group = new THREE.Group();
     const side = -pit.sign;
     const offset = side * (track.halfWidths[0] + 3.4);
@@ -3185,8 +4116,12 @@ function buildStartFlags(track, pit, sampler) {
 
         poles.push(placedCopy(poleProto, x, y, z, yaw));
 
-        const material = makeFlagMaterial(f % 3 === 0 ? bg : palette[f % palette.length], { phase: f * 1.7 });
-        const flag = new THREE.Mesh(clothGeometry(1.3, 0.8), material);
+        const material = makeFlagMaterial(f % 3 === 0 ? bg : palette[f % palette.length], { phase: f * 1.7, phone });
+        const cloth = clothGeometry(1.3, 0.8);
+        if (phone) {
+            paintGeometryFlat(cloth, 0xffffff);
+        }
+        const flag = new THREE.Mesh(cloth, material);
         flag.position.set(x, y + 4.6, z);
         flag.rotation.y = yaw;
         group.add(flag);
@@ -3238,115 +4173,6 @@ function makeTricolourTexture() {
 }
 
 /**
- * Виенското колело на Мотопия зад стартовата права на Сузука — бяла стомана,
- * цветни кабинки, бавно въртене. Кабинките висят изправени, докато колелото
- * се върти (иначе на 26 m радиус наклонът им се чете).
- *
- * @param {import('./track.js').Track} track
- * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {object} sampler
- * @returns {{group: THREE.Group, animate: (dt: number) => void}}
- */
-function buildFerrisWheel(track, circuit, sampler) {
-    const cfg = circuit.landmark;
-    const p = pointAt(track, cfg.along);
-    const cx = p.x + p.nx * cfg.side * cfg.dist;
-    const cz = p.z + p.nz * cfg.side * cfg.dist;
-    const baseY = sampleHeight(sampler, cx, cz);
-
-    const radius = 26;
-    const hubY = radius + 6;
-
-    const group = new THREE.Group();
-    group.position.set(cx, baseY, cz);
-    // С лице към трасето.
-    group.rotation.y = Math.atan2(p.x - cx, p.z - cz);
-
-    const steel = new THREE.MeshStandardMaterial({ color: DECOR.wheelSteel, metalness: 0.55, roughness: 0.4 });
-
-    // Носеща конструкция: две А-рамки към главината.
-    const legs = [];
-    for (const s of [-1, 1]) {
-        for (const lean of [-0.28, 0.28]) {
-            const leg = new THREE.BoxGeometry(0.9, hubY * 1.06, 0.9);
-            leg.rotateX(lean);
-            leg.translate(s * 3.4, hubY / 2, lean * -6);
-            legs.push(leg);
-        }
-    }
-    const hub = new THREE.CylinderGeometry(1.4, 1.4, 8.4, 10);
-    hub.rotateZ(Math.PI / 2);
-    hub.translate(0, hubY, 0);
-    legs.push(hub);
-
-    const legGeometry = mergeGeometries(legs, false);
-    for (const g of legs) {
-        g.dispose();
-    }
-    group.add(new THREE.Mesh(legGeometry, steel));
-
-    // Въртящата се част: обръч + спици.
-    const spinning = new THREE.Group();
-    spinning.position.y = hubY;
-    group.add(spinning);
-
-    const rim = new THREE.TorusGeometry(radius, 0.9, 8, 44);
-    const parts = [rim];
-    for (let s = 0; s < 8; s++) {
-        const spoke = new THREE.BoxGeometry(0.5, radius * 2, 0.5);
-        spoke.rotateZ((s * Math.PI) / 8);
-        parts.push(spoke);
-    }
-    const wheelGeometry = mergeGeometries(parts, false);
-    for (const g of parts) {
-        g.dispose();
-    }
-    spinning.add(new THREE.Mesh(wheelGeometry, steel));
-
-    // Кабинките: в родителя (не във въртящата се група), преизчисляват се на
-    // кадър, за да останат изправени. Движат се → без сфера/culling.
-    const gondolaCount = 14;
-    const gondolas = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(2.4, 2.6, 1.8),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.1, roughness: 0.6 }),
-        gondolaCount
-    );
-    const palette = [0xd94f4f, 0x4f7fd9, 0xe0c24f, 0x5ad07a, 0xc94fd9, 0xe8834e, 0x58c8d4];
-    const colour = new THREE.Color();
-    for (let n = 0; n < gondolaCount; n++) {
-        colour.set(palette[n % palette.length]);
-        gondolas.setColorAt(n, colour);
-    }
-    if (gondolas.instanceColor) {
-        gondolas.instanceColor.needsUpdate = true;
-    }
-    gondolas.frustumCulled = false;
-    group.add(gondolas);
-
-    let angle = 0;
-    const matrix = new THREE.Matrix4();
-
-    const placeGondolas = () => {
-        for (let n = 0; n < gondolaCount; n++) {
-            const a = angle + (n * Math.PI * 2) / gondolaCount;
-            matrix.identity();
-            matrix.setPosition(Math.cos(a) * radius, hubY + Math.sin(a) * radius - 1.6, 0);
-            gondolas.setMatrixAt(n, matrix);
-        }
-        gondolas.instanceMatrix.needsUpdate = true;
-    };
-    placeGondolas();
-
-    const animate = (dt) => {
-        angle += dt * 0.06;
-        spinning.rotation.z = angle;
-        placeGondolas();
-    };
-
-    return { group, animate };
-}
-
-/**
  * Границите на трибуните — стартовите (същите константи като mesh.js
  * buildStartGrandstands) и OSM контурите — за ТВ постовете и светкавиците
  * на публиката. Радиус вместо hx/hz: секциите са завъртени по трасето.
@@ -3355,7 +4181,7 @@ function buildFerrisWheel(track, circuit, sampler) {
  * @param {import('./circuits.js').CircuitStyle} circuit
  * @param {{sign: number}} pit
  * @param {object} sampler
- * @returns {Array<{cx: number, cz: number, radius: number, top: number, index: number}>}
+ * @returns {Array<{cx: number, cz: number, radius: number, top: number, index: number, ring?: number[][]}>}
  */
 function computeGrandstandBounds(track, circuit, pit, sampler) {
     const bounds = [];
@@ -3374,17 +4200,24 @@ function computeGrandstandBounds(track, circuit, pit, sampler) {
         const off = sign * (track.halfWidths[0] + GAP + DEPTH / 2);
         for (let s = 0; s < sections; s++) {
             const i = (((s * step - startBack) % count) + count) % count;
+            const cx = xs[i] + nx[i] * off;
+            const cz = zs[i] + nz[i] * off;
             bounds.push({
-                cx: xs[i] + nx[i] * off,
-                cz: zs[i] + nz[i] * off,
+                cx,
+                cz,
                 radius: Math.hypot(DEPTH, SECTION) / 2,
                 top: ys[i] + HEIGHT + 0.4,
                 index: i,
+                // The section's footprint (SECTION along the track, DEPTH across) for the TV director.
+                ring: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [
+                    cx - nz[i] * a * (SECTION / 2) + nx[i] * b * (DEPTH / 2),
+                    cz + nx[i] * a * (SECTION / 2) + nz[i] * b * (DEPTH / 2),
+                ]),
             });
         }
     }
 
-    for (const ring of track.landmarks?.grandstands ?? []) {
+    for (const [r, ring] of (track.landmarks?.grandstands ?? []).entries()) {
         if (ring.length < 3) {
             continue;
         }
@@ -3400,7 +4233,9 @@ function computeGrandstandBounds(track, circuit, pit, sampler) {
         for (const [x, z] of ring) {
             radius = Math.max(radius, Math.hypot(x - cx, z - cz));
         }
-        bounds.push({ cx, cz, radius, top: sampleHeight(sampler, cx, cz) + 11, index: nearestRow(track, cx, cz) });
+        // The ring: the TV director tests a post against it, not the circle (an OSM ring's centroid
+        // and farthest vertex made a 231 m circle over the Red Bull Ring's straight).
+        bounds.push({ cx, cz, radius, top: sampleHeight(sampler, cx, cz) + standHeight(ring, r), index: nearestRow(track, cx, cz), ring });
     }
 
     return bounds;
@@ -3431,12 +4266,18 @@ function nearestRow(track, x, z) {
  * Вратите са прозрачни (alphaTest в материала) — зад тях стоят 3D черупките.
  * Емисивната карта: номерата (60 % топли) и прозорците (40 % студени).
  *
+ * `mirror`: the facade's u runs to the viewer's left (pits on the right). The
+ * UVs stay, because the door holes must stay over the instanced shells; each
+ * number plate moves to the mirrored spot in its bay and its glyphs are drawn
+ * flipped, so on the facade they read the right way round.
+ *
  * @param {number} spanMeters
  * @param {number} bays
  * @param {object} opts
+ * @param {boolean} [mirror]
  * @returns {{map: THREE.CanvasTexture, emissiveMap: THREE.CanvasTexture}}
  */
-function makeGarageTexture(spanMeters, bays, opts) {
+function makeGarageTexture(spanMeters, bays, opts, mirror = false) {
     const w = Math.max(1024, Math.min(4096, Math.round(spanMeters * 24)));
     const h = 512;
     const ppm = w / spanMeters; // пиксели на метър по дължина
@@ -3496,19 +4337,25 @@ function makeGarageTexture(spanMeters, bays, opts) {
         // Лента на отбора 4.5–5.1 m.
         ctx.fillStyle = teams[Math.floor(hashNoise(b * 13.7 + 5) * teams.length)];
         ctx.fillRect(x0 + 0.3 * ppm, yOf(5.1), 5.4 * ppm, yOf(4.5) - yOf(5.1));
-        // Номер на бокса: тъмна плочка с бяла цифра над вратата вляво.
+        // Номер на бокса: тъмна плочка с бяла цифра над вратата вляво (както
+        // я вижда зрителят: 0.45 m от левия стълб).
         const plateW = 0.9 * ppm;
         const plateH = yOf(4.45) - yOf(5.15);
+        const plateX = x0 + (mirror ? 4.65 : 0.45) * ppm;
         ctx.fillStyle = '#1b1d22';
-        ctx.fillRect(x0 + 0.45 * ppm, yOf(5.15), plateW, plateH);
+        ctx.fillRect(plateX, yOf(5.15), plateW, plateH);
         ctx.fillStyle = '#ffffff';
         ctx.font = `bold ${Math.floor(plateH * 0.7)}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(String(b + 1), x0 + 0.45 * ppm + plateW / 2, yOf(5.15) + plateH / 2 + 1);
+        ctx.save();
+        ctx.translate(plateX + plateW / 2, yOf(5.15) + plateH / 2 + 1);
+        ctx.scale(mirror ? -1 : 1, 1);
+        ctx.fillText(String(b + 1), 0, 0);
+        ctx.restore();
         if (hashNoise(b * 2.9 + 1) < 0.6) {
             gctx.fillStyle = '#ffe9c8';
-            gctx.fillRect(x0 + 0.45 * ppm, yOf(5.15), plateW, plateH);
+            gctx.fillRect(plateX, yOf(5.15), plateW, plateH);
         }
     }
 
@@ -3611,7 +4458,7 @@ const UP = new THREE.Vector3(0, 1, 0);
  * @param {number} n
  * @returns {number}
  */
-function hashNoise(n) {
+export function hashNoise(n) {
     const x = Math.sin(n * 12.9898) * 43758.5453;
 
     return x - Math.floor(x);

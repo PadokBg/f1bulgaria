@@ -3,9 +3,14 @@
 declare(strict_types=1);
 
 use App\Jobs\ValidateGameRaceJob;
+use App\Mail\WeeklyDigestMail;
 use App\Models\GameLapRecord;
 use App\Models\GameRaceRecord;
+use App\Models\Race;
+use App\Models\Season;
 use App\Models\User;
+use App\Services\Game\RaceLeaderboardService;
+use App\Services\Newsletter\GameMailBlocks;
 use Illuminate\Support\Facades\Queue;
 
 beforeEach(function () {
@@ -26,8 +31,12 @@ function racePayload(array $overrides = []): array
         'race_ms' => 360000,
         'penalties' => 2,
         'position' => 3,
-        'trace' => '{"v":3,"rv":2,"opponents":5,"inputs":"AAAA"}',
-        'sim_version' => 3,
+        'trace' => sprintf(
+            '{"v":%d,"rv":%d,"opponents":5,"inputs":"AAAA"}',
+            config('game.sim_version'),
+            config('game.race_version'),
+        ),
+        'sim_version' => (int) config('game.sim_version'),
         'race_version' => (int) config('game.race_version'),
     ], $overrides);
 }
@@ -192,7 +201,7 @@ it('сервира духа на най-доброто състезание с �
     $this->getJson("/game/race-ghost/monza/{$user->id}")
         ->assertOk()
         ->assertJson([
-            'v' => 3,
+            'v' => (int) config('game.sim_version'),
             'rv' => (int) config('game.race_version'),
             'race_ms' => 355000,
             'penalties' => 1,
@@ -230,3 +239,238 @@ it('състезанията и обиколките са отделни кла�
         ->assertJsonCount(1, 'race_top')
         ->assertJsonPath('race_top.0.name', 'Състезател');
 });
+
+// ── Boards per level and format (W3.4; owner answer 18.10: ranking per level) ──
+
+it('подрежда бордовете от най-трудния: Шампион · Пълно … Новак · Спринт', function () {
+    $boards = array_map(
+        fn (array $board): string => RaceLeaderboardService::boardKey($board['level'], $board['laps']),
+        app(RaceLeaderboardService::class)->boards(),
+    );
+
+    expect($boards)->toBe(['champion-3', 'champion-1', 'pilot-3', 'pilot-1', 'novak-3', 'novak-1']);
+});
+
+it('сървърът познава същите нива и формати като race.js', function () {
+    $source = (string) file_get_contents(resource_path('js/game/race.js'));
+
+    // The level table's own keys, one per line at the first indent.
+    preg_match('/export const RACE_LEVELS\s*=\s*(?:Object\.freeze\()?\{(.*?)\n\}/s', $source, $block);
+    preg_match_all('/^\s{4}(\w+)\s*:/m', $block[1] ?? '', $levels);
+
+    // The formats: lap counts, or the RACE_TOTAL_LAPS constant itself.
+    preg_match('/export const RACE_FORMAT_LAPS\s*=\s*(?:Object\.freeze\()?\[([^\]]*)\]/', $source, $formats);
+    preg_match('/export const RACE_TOTAL_LAPS\s*=\s*(\d+)\s*;/', $source, $totalLaps);
+    $laps = array_map(
+        fn (string $item): int => trim($item) === 'RACE_TOTAL_LAPS' ? (int) ($totalLaps[1] ?? 0) : (int) trim($item),
+        explode(',', $formats[1] ?? ''),
+    );
+
+    $serverLevels = array_keys((array) config('game.race.levels'));
+    $serverLaps = array_map('intval', (array) config('game.race.formats'));
+    sort($serverLevels);
+    sort($serverLaps);
+    sort($levels[1]);
+    sort($laps);
+
+    expect($levels[1])->toBe($serverLevels)
+        ->and($laps)->toBe($serverLaps);
+})->skip(
+    fn (): bool => ! str_contains((string) file_get_contents(resource_path('js/game/race.js')), 'RACE_LEVELS'),
+    'race.js has no RACE_LEVELS yet (RACE lands it at R0).',
+);
+
+it('записва състезанието на борда му и го класира само там', function () {
+    $user = User::factory()->create(['name' => 'Новакът']);
+    // Faster, but a 3-lap Шампион total: another board.
+    GameRaceRecord::factory()->for(User::factory()->create(['name' => 'Шампионът']))->create(['total_ms' => 100000]);
+
+    $this->actingAs($user)
+        ->postJson('/game/race', racePayload(['level' => 'novak', 'laps' => 1, 'race_ms' => 120000, 'penalties' => 0]))
+        ->assertOk()
+        ->assertJson([
+            'total_ms' => 120000,
+            'personal_best' => true,
+            'rank' => 1,
+            'user_best_ms' => 120000,
+            'board' => 'novak-1',
+        ])
+        ->assertJsonCount(1, 'top')
+        ->assertJsonPath('top.0.name', 'Новакът');
+
+    $record = GameRaceRecord::query()->where('user_id', $user->id)->sole();
+
+    expect($record->level)->toBe('novak')
+        ->and($record->laps)->toBe(1);
+});
+
+it('без ниво и формат състезанието е днешното: Шампион, 3 обиколки', function () {
+    $user = User::factory()->create();
+
+    $this->actingAs($user)
+        ->postJson('/game/race', racePayload())
+        ->assertOk()
+        ->assertJsonPath('board', 'champion-3');
+
+    expect(GameRaceRecord::query()->sole())
+        ->level->toBe('champion')
+        ->laps->toBe(3);
+});
+
+it('отхвърля непознато ниво или формат', function (array $overrides, string $field) {
+    $this->actingAs(User::factory()->create())
+        ->postJson('/game/race', racePayload($overrides))
+        ->assertJsonValidationErrors($field);
+
+    expect(GameRaceRecord::query()->count())->toBe(0);
+})->with([
+    'непознато ниво' => [['level' => 'legend'], 'level'],
+    'ниво с главна буква' => [['level' => 'Novak'], 'level'],
+    'две обиколки' => [['laps' => 2], 'laps'],
+    'обиколки като текст' => [['laps' => 'три'], 'laps'],
+]);
+
+it('мери физическия праг по обиколките на формата', function (int $laps, int $raceMs, bool $accepted) {
+    // Monza is 5,788 m: one lap at 92 m/s takes 62.9 s, three take 188.7 s.
+    $response = $this->actingAs(User::factory()->create())
+        ->postJson('/game/race', racePayload(['level' => 'novak', 'laps' => $laps, 'race_ms' => $raceMs]));
+
+    $accepted ? $response->assertOk() : $response->assertJsonValidationErrors('race_ms');
+})->with([
+    'a 2-minute sprint' => [1, 120000, true],
+    'the same 2 minutes for three laps' => [3, 120000, false],
+    'a 40-second sprint' => [1, 40000, false],
+]);
+
+it('класацията връща избрания борд и колко играчи има всеки борд', function () {
+    $viewer = User::factory()->create(['name' => 'Зрител']);
+    $other = User::factory()->create(['name' => 'Друг']);
+
+    GameRaceRecord::factory()->for($viewer)->board('novak', 1)->create(['total_ms' => 125000]);
+    GameRaceRecord::factory()->for($viewer)->board('novak', 1)->create(['total_ms' => 121000]);
+    GameRaceRecord::factory()->for($other)->board('novak', 1)->create(['total_ms' => 119000]);
+    GameRaceRecord::factory()->for($other)->create(['total_ms' => 360000]);
+    // Off the boards: rejected, and another track.
+    GameRaceRecord::factory()->board('pilot', 3)->create(['total_ms' => 300000, 'verify_status' => 'rejected']);
+    GameRaceRecord::factory()->board('pilot', 3)->create(['track_slug' => 'spa', 'total_ms' => 300000]);
+
+    $this->actingAs($viewer)
+        ->getJson('/game/leaderboard/monza?race_level=novak&race_laps=1')
+        ->assertOk()
+        ->assertJsonPath('race_board', 'novak-1')
+        ->assertJsonCount(2, 'race_top')
+        ->assertJsonPath('race_top.0.name', 'Друг')
+        ->assertJsonPath('race_top.1.total_ms', 121000)
+        ->assertJsonPath('race_top.1.is_you', true)
+        ->assertJsonPath('user_race_best_ms', 121000)
+        ->assertJsonPath('race_boards', [
+            'champion-3' => 1,
+            'champion-1' => 0,
+            'pilot-3' => 0,
+            'pilot-1' => 0,
+            'novak-3' => 0,
+            'novak-1' => 2,
+        ]);
+
+    // The page that names no board (today's) still gets today's race.
+    $this->actingAs($viewer)
+        ->getJson('/game/leaderboard/monza')
+        ->assertJsonPath('race_board', 'champion-3')
+        ->assertJsonCount(1, 'race_top')
+        ->assertJsonPath('race_top.0.name', 'Друг')
+        ->assertJsonPath('user_race_best_ms', null);
+});
+
+it('непознат борд в заявката връща днешния, а не грешка', function (string $query) {
+    GameRaceRecord::factory()->create(['total_ms' => 360000]);
+
+    $this->getJson("/game/leaderboard/monza?{$query}")
+        ->assertOk()
+        ->assertJsonPath('race_board', 'champion-3')
+        ->assertJsonCount(1, 'race_top');
+})->with([
+    'race_level=legend&race_laps=7',
+    'race_level[]=novak&race_laps=1.5',
+    'race_laps=1e1',
+]);
+
+it('сервира духа на състезание от поискания борд', function () {
+    $user = User::factory()->create(['name' => 'Съперник']);
+    GameRaceRecord::factory()->for($user)->create([
+        'race_ms' => 355000, 'penalties' => 1, 'total_ms' => 360000, 'ghost_frames' => 'кадри-шампион', 'race_ticks' => 42600,
+    ]);
+    GameRaceRecord::factory()->for($user)->board('novak', 1)->create([
+        'race_ms' => 118000, 'penalties' => 0, 'total_ms' => 118000, 'ghost_frames' => 'кадри-новак', 'race_ticks' => 14160,
+    ]);
+
+    $this->getJson("/game/race-ghost/monza/{$user->id}?race_level=novak&race_laps=1")
+        ->assertOk()
+        ->assertJson(['level' => 'novak', 'laps' => 1, 'total_ms' => 118000, 'frames' => 'кадри-новак']);
+
+    $this->getJson("/game/race-ghost/monza/{$user->id}")
+        ->assertOk()
+        ->assertJson(['level' => 'champion', 'laps' => 3, 'total_ms' => 360000, 'frames' => 'кадри-шампион']);
+
+    $this->getJson("/game/race-ghost/monza/{$user->id}?race_level=pilot&race_laps=3")->assertNotFound();
+});
+
+it('най-трудният непразен борд е заглавният', function () {
+    $service = app(RaceLeaderboardService::class);
+    $weekStart = now()->subDays(3);
+
+    expect($service->headlineBoard('monza'))->toBeNull();
+
+    GameRaceRecord::factory()->board('novak', 3)->create(['total_ms' => 300000]);
+    expect($service->headlineBoard('monza'))->toBe(['level' => 'novak', 'laps' => 3]);
+
+    // Пилот · Спринт is harder than Новак · Пълно: the level comes first.
+    GameRaceRecord::factory()->board('pilot', 1)->create(['total_ms' => 130000]);
+    expect($service->headlineBoard('monza'))->toBe(['level' => 'pilot', 'laps' => 1]);
+
+    // Older than the week, pending, rejected and other tracks.
+    GameRaceRecord::factory()->board('champion', 3)->create(['created_at' => now()->subDays(10)]);
+    GameRaceRecord::factory()->board('champion', 1)->create(['verify_status' => 'pending']);
+    GameRaceRecord::factory()->board('champion', 1)->create(['verify_status' => 'rejected', 'track_slug' => 'spa']);
+
+    expect($service->headlineBoard('monza'))->toBe(['level' => 'champion', 'laps' => 3])
+        ->and($service->headlineBoard('monza', $weekStart))->toBe(['level' => 'champion', 'laps' => 1])
+        ->and($service->headlineBoard('monza', $weekStart, verifiedOnly: true))->toBe(['level' => 'pilot', 'laps' => 1])
+        ->and($service->headlineBoard('spa'))->toBeNull()
+        ->and($service->boardLabel('pilot', 1))->toBe('Пилот, 1 обиколка')
+        ->and($service->boardLabel('champion', 3))->toBe('Шампион, 3 обиколки');
+});
+
+/*
+ * Release gate (W3.4). The weekly digest mail and the home teaser widget
+ * are in no W3 ownership table, and both print a fixed lap count for the
+ * week's race. That is right only while every race is Шампион · Пълно. Once
+ * Game.js races per board (its race carries totalLaps), the headline race
+ * can be a 1-lap Новак sprint, so both must print the board's label from
+ * the server (board_label) in the same change. Skipped until then; when it
+ * fails, those two templates still print the fixed count.
+ */
+$gameJsHasNoRaceBoards = fn (): bool => ! str_contains((string) file_get_contents(resource_path('js/game/Game.js')), 'totalLaps');
+
+it('пощата и началната страница назовават борда на състезанието, щом играта кара по бордове', function () {
+    $season = Season::factory()->create(['is_current' => true, 'year' => 2026]);
+    $baku = Race::factory()->create([
+        'season_id' => $season->id,
+        'jolpica_id' => 'baku',
+        'circuit' => 'Baku City Circuit',
+        'race_datetime_utc' => now()->subHours(5),
+        'qualifying_datetime_utc' => now()->subDay(),
+    ]);
+    GameRaceRecord::factory()->board('novak', 1)->create([
+        'user_id' => User::factory()->create(['name' => 'Мария Новакова'])->id,
+        'track_slug' => 'baku',
+        'total_ms' => 100000,
+    ]);
+
+    $blocks = app(GameMailBlocks::class);
+    $mail = new WeeklyDigestMail($baku, [], [], game: $blocks->forRecipient($blocks->digest($baku, null), null));
+    $teaser = (string) file_get_contents(resource_path('js/Components/Homepage/GameTeaserWidget.vue'));
+
+    expect(strip_tags($mail->render()))->toContain('(Новак, 1 обиколка срещу 5 съперници)')
+        ->and($teaser)->toContain('board_label')
+        ->and($teaser)->not->toContain('race_winner.laps ?? 3');
+})->skip($gameJsHasNoRaceBoards, 'Game.js does not race per board yet (INT-b); the digest and the teaser must name the board when it does.');

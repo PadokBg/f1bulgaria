@@ -20,6 +20,8 @@
  * координати и е коректно от само себе си.
  */
 
+import { dtan } from './dmath.js';
+
 /** Праг на кривина (1/m), над който завоят получава керб. */
 const KERB_CURVATURE = 0.008;
 
@@ -163,7 +165,9 @@ export function prepareTrack(data, style = null) {
         // е константа и се съкращава при нормализирането.
         let dx = xs[next] - xs[prev];
         let dz = zs[next] - zs[prev];
-        const len = Math.hypot(dx, dz) || 1;
+        // √(x² + y²), not Math.hypot: hypot is not correctly rounded and
+        // differs between engines (the sim must be bit-exact, see sim.js).
+        const len = Math.sqrt(dx * dx + dz * dz) || 1;
         dx /= len;
         dz /= len;
 
@@ -183,7 +187,8 @@ export function prepareTrack(data, style = null) {
         const d1z = (zs[next] - zs[prev]) / (2 * spacing);
         const d2x = (xs[next] - 2 * xs[i] + xs[prev]) / (spacing * spacing);
         const d2z = (zs[next] - 2 * zs[i] + zs[prev]) / (spacing * spacing);
-        const denom = Math.pow(d1x * d1x + d1z * d1z, 1.5) || 1e-9;
+        const speedSq = d1x * d1x + d1z * d1z;
+        const denom = speedSq * Math.sqrt(speedSq) || 1e-9; // |d1|³ without pow
 
         curvature[i] = (d1x * d2z - d1z * d2x) / denom;
     }
@@ -204,9 +209,9 @@ export function prepareTrack(data, style = null) {
 
     // Състезателната линия: широк вход → апекс → широк изход. Смята се ТУК
     // (не офлайн), за да е една и съща за браузъра, ботовете и Node скриптовете
-    // без допълнителна pipeline стъпка. ~1M евтини операции — под 50 ms.
-    const raceOffset = buildRacingLineOffsets(count, xs, zs, nx, nz, halfWidths, curvature);
-    const raceCurv = buildRaceCurvature(count, xs, zs, nx, nz, raceOffset);
+    // без допълнителна pipeline стъпка. 24–42 стъпки с лентова система.
+    const raceOffset = buildRacingLineOffsets(count, spacing, xs, zs, nx, nz, halfWidths, curvature);
+    const raceCurv = buildRaceCurvature(count, spacing, xs, zs, nx, nz, raceOffset);
 
     const vertCurv = buildVerticalCurvature(count, spacing, gradient);
 
@@ -517,7 +522,7 @@ function buildBankSlope(count, spacing, curvature, banking) {
             sum += curvature[((r % count) + count) % count];
         }
         const sign = sum >= 0 ? 1 : -1;
-        const magnitude = Math.tan((zone.deg * Math.PI) / 180) * sign;
+        const magnitude = dtan((zone.deg * Math.PI) / 180) * sign;
 
         for (let r = from; r <= to; r++) {
             const i = ((r % count) + count) % count;
@@ -532,17 +537,70 @@ function buildBankSlope(count, spacing, curvature, banking) {
     return slope;
 }
 
+/** Racing line bounds, metres from the road edge: LINE_MARGIN on the inside
+ *  of a corner (half a car plus the tracking error at the apex, the W2
+ *  line's margin) and LINE_MARGIN_OUTSIDE on its outside and on the
+ *  straights, where the wide entry and exit run. The cars arrive there at
+ *  speed, braking or on full throttle, and a phone player's taps (the
+ *  benches' human driver, scripts/game/lib/human-driver.mjs: 1/8-ladder
+ *  keys, a minimum hold, a reaction time) leave the line by 2–3 m: at 1.7 m
+ *  the phone drivers needed 20–240 stuck recoveries per 24 laps, nearly all
+ *  on the outside; at 3 m they need about what they needed on the W2 line.
+ *  "Inside" is the side the centreline turns to over ±LINE_TURN_WINDOW m,
+ *  blended in over the first LINE_TURN_FULL rad of that turn. Both grow by
+ *  up to LINE_MARGIN_GROWTH with the centreline's curvature ×
+ *  LINE_MARGIN_PER_CURVATURE (hairpins); at least LINE_MIN_BOUND either side
+ *  of the centreline. */
+const LINE_MARGIN = 1.35;
+const LINE_MARGIN_OUTSIDE = 3;
+const LINE_TURN_WINDOW = 60;
+const LINE_TURN_FULL = 0.3;
+const LINE_MARGIN_PER_CURVATURE = 14;
+const LINE_MARGIN_GROWTH = 1.1;
+const LINE_MIN_BOUND = 0.3;
+
+/** Curvature, 1/m, from which the line's weight climbs steeply. */
+const LINE_TIGHT_CURVATURE = 0.03;
+
+/** Interior-point steps that take the weights from the current line; the
+ *  cap (the 24 circuits stop after 24–42); the stop on the duality gap. */
+const LINE_REWEIGHT_STEPS = 12;
+const LINE_MAX_STEPS = 80;
+const LINE_STOP_GAP = 1e-10;
+
+/** Half-length of the stencil raceCurv is measured over, metres. */
+const LINE_CURVATURE_STENCIL = 8;
+
 /**
- * Състезателната линия като страничен офсет за всяка точка: „еластична лента"
- * в коридора на трасето — всяка точка се тегли към хордата между съседите си
- * (локално нулева кривина), ограничена от ширината. Резултатът е класиката:
- * широк вход, апекс от вътрешната, широк изход.
+ * The racing line as a lateral offset from the centreline (along the
+ * normal) for every point: a minimum-curvature line inside the road. It
+ * minimises Σ w_i·|P_i−1 − 2·P_i + P_i+1|² over the line's points
+ * P_i = C_i + e_i·n_i subject to lo_i ≤ e_i ≤ hi_i: the classic wide entry,
+ * apex and wide exit, with the largest radius the width allows. (The
+ * midpoint relaxation it replaced found the shortest path, a taut string
+ * that hugs the inside and turns tighter than the centreline: RBR T3 5.5 vs
+ * 12.3 m, so the bots and the official ghost crawled through every hairpin.)
  *
- * Двустепенно: грубо решение върху подизвадка (информацията по дългите прави
- * пътува по 1 точка на итерация — на пълна резолюция не би стигнала), после
- * фино доизглаждане на пълната. Чисто детерминирано.
+ * The weights come from the line itself during the first
+ * LINE_REWEIGHT_STEPS steps: (s/h)³, h = the line's own spacing, makes the
+ * sum an integral of curvature along the line (unweighted, a point on the
+ * inside of a hairpin, where the points bunch up, costs a fifth of one on
+ * the outside and the line stays tight); (1 + (κ/LINE_TIGHT_CURVATURE)²)²
+ * presses the peaks down, because a corner's speed is set by its tightest
+ * point (the steering lock in autopilot.js cornerLimit), not its average.
+ * The weights are then frozen, so the line is the exact minimum for them (a
+ * reweighted least-squares point, not of ∫κ² itself): on a perfectly uniform
+ * arc it still keeps to the inside bound, while every real corner gets the
+ * wide line (raceline-selftest: never tighter than the centreline).
+ *
+ * Solved by a primal-dual interior-point method on the bounds; each step is
+ * one Newton system: the cyclic pentadiagonal Hessian (H_jj, H_j,j±1,
+ * H_j,j±2 from the weights and the normals) plus a diagonal. + − × / √ in a
+ * fixed order and a fixed stop, so the line is identical in every engine
+ * (the server's replay and the track-limits verdict read it).
  *
  * @param {number} count
+ * @param {number} spacing
  * @param {Float32Array} xs
  * @param {Float32Array} zs
  * @param {Float32Array} nx
@@ -551,93 +609,232 @@ function buildBankSlope(count, spacing, curvature, banking) {
  * @param {Float32Array} curvature Кривина на осевата — за маржа в острите завои
  * @returns {Float32Array}
  */
-function buildRacingLineOffsets(count, xs, zs, nx, nz, halfWidths, curvature) {
-    // Половин болид + резерв; кербовете отвъд ръба са допустими и реално.
-    // В острите завои маржът расте: на хеърпин апекс до самия ръб кара
-    // pursuit контролера на ботовете през вътрешната трева.
-    const MARGIN = 1.35;
-    const marginAt = (i) => MARGIN + Math.min(1.1, Math.abs(curvature[i]) * 14);
+function buildRacingLineOffsets(count, spacing, xs, zs, nx, nz, halfWidths, curvature) {
+    const n = count;
+    const at = (i, k) => (i + k + n) % n;
+    const lo = new Float64Array(n);
+    const hi = new Float64Array(n);
+    const ddx = new Float64Array(n);
+    const ddz = new Float64Array(n);
+    const w = new Float64Array(n).fill(1);
+    const ha = new Float64Array(n);
+    const hb = new Float64Array(n);
+    const hc = new Float64Array(n);
+    const grad = new Float64Array(n);
+    const e = new Float64Array(n);
+    const z = new Float64Array(n).fill(1);
+    const y = new Float64Array(n).fill(1);
+    const dz = new Float64Array(n);
+    const dy = new Float64Array(n);
+    const ma = new Float64Array(n);
+    const rhs = new Float64Array(n);
+    const de = new Float64Array(n);
+    const work = new Float64Array(6 * n);
+    // The turn over ±LINE_TURN_WINDOW: a running sum of the curvature.
+    const reach = Math.max(1, Math.round(LINE_TURN_WINDOW / spacing));
+    let turn = 0;
+    for (let k = -reach; k <= reach; k++) {
+        turn += curvature[at(0, k)];
+    }
+    for (let i = 0; i < n; i++) {
+        if (i > 0) {
+            turn += curvature[at(i, reach)] - curvature[at(i, -reach - 1)];
+        }
+        ddx[i] = xs[at(i, -1)] - 2 * xs[i] + xs[at(i, 1)];
+        ddz[i] = zs[at(i, -1)] - 2 * zs[i] + zs[at(i, 1)];
+        const inside =
+            LINE_MARGIN_OUTSIDE - (LINE_MARGIN_OUTSIDE - LINE_MARGIN) * Math.min(1, (Math.abs(turn) * spacing) / LINE_TURN_FULL);
+        const edge = halfWidths[i] - Math.min(LINE_MARGIN_GROWTH, Math.abs(curvature[i]) * LINE_MARGIN_PER_CURVATURE);
+        hi[i] = Math.max(LINE_MIN_BOUND, edge - (turn > 0 ? inside : LINE_MARGIN_OUTSIDE));
+        lo[i] = -Math.max(LINE_MIN_BOUND, edge - (turn > 0 ? LINE_MARGIN_OUTSIDE : inside));
+    }
 
-    // Релаксация на офсети e[] върху дадени опорни точки/нормали/граници.
-    const relax = (n, px, pz, pnx, pnz, bounds, e, iterations) => {
-        for (let iter = 0; iter < iterations; iter++) {
-            for (let i = 0; i < n; i++) {
-                const prev = (i - 1 + n) % n;
-                const next = (i + 1) % n;
-
-                const qpx = px[prev] + e[prev] * pnx[prev];
-                const qpz = pz[prev] + e[prev] * pnz[prev];
-                const qnx = px[next] + e[next] * pnx[next];
-                const qnz = pz[next] + e[next] * pnz[next];
-
-                // Проекция на средата на хордата върху нормалата в i.
-                const desired =
-                    ((qpx + qnx) / 2 - px[i]) * pnx[i] + ((qpz + qnz) / 2 - pz[i]) * pnz[i];
-
-                let v = e[i] + (desired - e[i]) * 0.5;
-                const b = bounds[i];
-                e[i] = v < -b ? -b : v > b ? b : v;
+    for (let step = 0; step < LINE_MAX_STEPS; step++) {
+        if (step <= LINE_REWEIGHT_STEPS) {
+            for (let i = 0; i < n && step > 0; i++) {
+                const p = at(i, -1);
+                const q = at(i, 1);
+                const hx = xs[q] + e[q] * nx[q] - xs[p] - e[p] * nx[p];
+                const hz = zs[q] + e[q] * nz[q] - zs[p] - e[p] * nz[p];
+                const kx = ddx[i] + e[p] * nx[p] - 2 * e[i] * nx[i] + e[q] * nx[q];
+                const kz = ddz[i] + e[p] * nz[p] - 2 * e[i] * nz[i] + e[q] * nz[q];
+                // h² = a quarter of the chord², κ = |second difference| / h².
+                const h2 = (hx * hx + hz * hz) / 4;
+                const tight = 1 + (kx * kx + kz * kz) / (h2 * h2 * LINE_TIGHT_CURVATURE * LINE_TIGHT_CURVATURE);
+                const ratio = (spacing * spacing) / h2;
+                w[i] = ratio * Math.sqrt(ratio) * tight * tight;
+            }
+            // The Hessian's bands and the gradient at e = 0 (the centreline's
+            // own second differences, weighted, differenced again, seen along
+            // the normal).
+            for (let j = 0; j < n; j++) {
+                const p = at(j, -1);
+                const q = at(j, 1);
+                const r = at(j, 2);
+                ha[j] = (w[p] + 4 * w[j] + w[q]) * (nx[j] * nx[j] + nz[j] * nz[j]);
+                hb[j] = -2 * (w[j] + w[q]) * (nx[j] * nx[q] + nz[j] * nz[q]);
+                hc[j] = w[q] * (nx[j] * nx[r] + nz[j] * nz[r]);
+                grad[j] =
+                    nx[j] * (w[p] * ddx[p] - 2 * w[j] * ddx[j] + w[q] * ddx[q]) +
+                    nz[j] * (w[p] * ddz[p] - 2 * w[j] * ddz[j] + w[q] * ddz[q]);
             }
         }
-    };
 
-    // ── Грубо ниво: ~700 опорни точки ────────────────────────────────────
-    const stride = Math.max(1, Math.ceil(count / 700));
-    const cn = Math.ceil(count / stride);
-    const cx = new Float32Array(cn);
-    const cz = new Float32Array(cn);
-    const cnx = new Float32Array(cn);
-    const cnz = new Float32Array(cn);
-    const cb = new Float32Array(cn);
-    const ce = new Float32Array(cn);
-
-    for (let ci = 0; ci < cn; ci++) {
-        const i = ci * stride;
-        cx[ci] = xs[i];
-        cz[ci] = zs[i];
-        cnx[ci] = nx[i];
-        cnz[ci] = nz[i];
-        // Границата е МИНИМУМЪТ в прозореца — иначе линията прелива в стеснение.
-        let bound = Infinity;
-        for (let k = i; k < Math.min(i + stride, count); k++) {
-            bound = Math.min(bound, halfWidths[k] - marginAt(k));
+        // Slacks s = e − lo, t = hi − e with their duals z, y; the Newton
+        // step towards a tenth of the current gap.
+        let gap = 0;
+        for (let j = 0; j < n; j++) {
+            gap += (e[j] - lo[j]) * z[j] + (hi[j] - e[j]) * y[j];
         }
-        cb[ci] = Math.max(0.3, bound);
+        gap /= 2 * n;
+        if (gap < LINE_STOP_GAP) {
+            break;
+        }
+        const target = gap / 10;
+        for (let j = 0; j < n; j++) {
+            const s = e[j] - lo[j];
+            const t = hi[j] - e[j];
+            const p = at(j, -1);
+            const p2 = at(j, -2);
+            const q = at(j, 1);
+            const r = at(j, 2);
+            ma[j] = ha[j] + z[j] / s + y[j] / t;
+            rhs[j] =
+                target / s -
+                target / t -
+                (ha[j] * e[j] + hb[j] * e[q] + hb[p] * e[p] + hc[j] * e[r] + hc[p2] * e[p2] + grad[j]);
+        }
+        solveCyclicPentadiagonal(n, ma, hb, hc, rhs, de, work);
+
+        // The longest step that keeps every slack and dual positive (×0.995).
+        // A non-finite step (never seen on the 24 circuits) keeps the last line.
+        let alpha = 1;
+        let sum = 0;
+        for (let j = 0; j < n; j++) {
+            const s = e[j] - lo[j];
+            const t = hi[j] - e[j];
+            dz[j] = target / s - z[j] - (z[j] * de[j]) / s;
+            dy[j] = target / t - y[j] + (y[j] * de[j]) / t;
+            sum += de[j] + dz[j] + dy[j];
+            alpha = Math.min(
+                alpha,
+                de[j] < 0 ? (-0.995 * s) / de[j] : de[j] > 0 ? (0.995 * t) / de[j] : 1,
+                dz[j] < 0 ? (-0.995 * z[j]) / dz[j] : 1,
+                dy[j] < 0 ? (-0.995 * y[j]) / dy[j] : 1
+            );
+        }
+        if (!(alpha > 0) || !Number.isFinite(sum)) {
+            break;
+        }
+        for (let j = 0; j < n; j++) {
+            e[j] += alpha * de[j];
+            z[j] += alpha * dz[j];
+            y[j] += alpha * dy[j];
+        }
     }
 
-    relax(cn, cx, cz, cnx, cnz, cb, ce, 900);
-
-    // ── Пълна резолюция: интерполация + фино доизглаждане ────────────────
-    const offsets = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-        const pos = i / stride;
-        const base = Math.floor(pos) % cn;
-        const t = pos - Math.floor(pos);
-        offsets[i] = ce[base] + (ce[(base + 1) % cn] - ce[base]) * t;
+    const offsets = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+        offsets[i] = e[i] < lo[i] ? lo[i] : e[i] > hi[i] ? hi[i] : e[i];
     }
 
-    const bounds = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-        bounds[i] = Math.max(0.3, halfWidths[i] - marginAt(i));
-    }
-
-    relax(count, xs, zs, nx, nz, bounds, offsets, 80);
-
-    // Финално изглаждане срещу зъбци от интерполацията + повторен клامп.
-    let smoothed = smoothCyclic(smoothCyclic(offsets));
-    for (let i = 0; i < count; i++) {
-        const b = bounds[i];
-        smoothed[i] = smoothed[i] < -b ? -b : smoothed[i] > b ? b : smoothed[i];
-    }
-
-    return smoothed;
+    return offsets;
 }
 
 /**
- * Знакова кривина на състезателната линия (описана окръжност през три
- * съседни точки — устойчива на неравното разстояние по офсетнатия път).
+ * Solves M·x = rhs for a symmetric positive definite cyclic pentadiagonal
+ * M: diagonal a, M_j,j+1 = b_j, M_j,j+2 = c_j (indices mod n). The points
+ * 0…n−3 are a banded LDLᵀ; the last two close the cycle as a 2×2 border
+ * (Schur complement), so the whole solve is O(n) with no pivoting.
+ *
+ * @param {number} n At least 6
+ * @param {Float64Array} a
+ * @param {Float64Array} b
+ * @param {Float64Array} c
+ * @param {Float64Array} rhs
+ * @param {Float64Array} x Out
+ * @param {Float64Array} work 6·n scratch
+ */
+function solveCyclicPentadiagonal(n, a, b, c, rhs, x, work) {
+    const m = n - 2;
+    const d = work.subarray(0, n);
+    const l1 = work.subarray(n, 2 * n);
+    const l2 = work.subarray(2 * n, 3 * n);
+    const z = work.subarray(3 * n, 4 * n);
+    const yu = work.subarray(4 * n, 5 * n);
+    const yv = work.subarray(5 * n, 6 * n);
+
+    for (let j = 0; j < m; j++) {
+        let dj = a[j];
+        let bj = b[j];
+        if (j > 0) {
+            dj -= l1[j - 1] * l1[j - 1] * d[j - 1];
+            bj -= l2[j - 1] * l1[j - 1] * d[j - 1];
+        }
+        if (j > 1) {
+            dj -= l2[j - 2] * l2[j - 2] * d[j - 2];
+        }
+        d[j] = dj;
+        l1[j] = j < m - 1 ? bj / dj : 0;
+        l2[j] = j < m - 2 ? c[j] / dj : 0;
+    }
+
+    // The border's columns in the interior rows: point n−2 couples to rows
+    // n−4, n−3 and (through the wrap) 0; point n−1 to n−3, 0 and 1.
+    z.fill(0);
+    yu.fill(0);
+    yv.fill(0);
+    for (let j = 0; j < m; j++) {
+        z[j] = rhs[j];
+    }
+    yu[m - 2] = c[n - 4];
+    yu[m - 1] = b[n - 3];
+    yu[0] += c[n - 2];
+    yv[m - 1] = c[n - 3];
+    yv[0] += b[n - 1];
+    yv[1] += c[n - 1];
+    const u0 = yu[0];
+    const um2 = yu[m - 2];
+    const um1 = yu[m - 1];
+    const v0 = yv[0];
+    const v1 = yv[1];
+    const vm1 = yv[m - 1];
+    for (const y of [z, yu, yv]) {
+        for (let j = 1; j < m; j++) {
+            y[j] -= l1[j - 1] * y[j - 1] + (j > 1 ? l2[j - 2] * y[j - 2] : 0);
+        }
+        for (let j = 0; j < m; j++) {
+            y[j] /= d[j];
+        }
+        for (let j = m - 2; j >= 0; j--) {
+            y[j] -= l1[j] * y[j + 1] + (j < m - 2 ? l2[j] * y[j + 2] : 0);
+        }
+    }
+
+    const s00 = a[n - 2] - (u0 * yu[0] + um2 * yu[m - 2] + um1 * yu[m - 1]);
+    const s01 = b[n - 2] - (u0 * yv[0] + um2 * yv[m - 2] + um1 * yv[m - 1]);
+    const s10 = b[n - 2] - (v0 * yu[0] + v1 * yu[1] + vm1 * yu[m - 1]);
+    const s11 = a[n - 1] - (v0 * yv[0] + v1 * yv[1] + vm1 * yv[m - 1]);
+    const r0 = rhs[n - 2] - (u0 * z[0] + um2 * z[m - 2] + um1 * z[m - 1]);
+    const r1 = rhs[n - 1] - (v0 * z[0] + v1 * z[1] + vm1 * z[m - 1]);
+    const det = s00 * s11 - s01 * s10;
+    const xu = (r0 * s11 - s01 * r1) / det;
+    const xv = (s00 * r1 - s10 * r0) / det;
+
+    for (let j = 0; j < m; j++) {
+        x[j] = z[j] - yu[j] * xu - yv[j] * xv;
+    }
+    x[n - 2] = xu;
+    x[n - 1] = xv;
+}
+
+/**
+ * Знакова кривина на състезателната линия: описаната окръжност през точките
+ * на ±LINE_CURVATURE_STENCIL m (устойчива на неравното разстояние по
+ * офсетнатия път и на шума в GPS данните).
  *
  * @param {number} count
+ * @param {number} spacing
  * @param {Float32Array} xs
  * @param {Float32Array} zs
  * @param {Float32Array} nx
@@ -645,18 +842,19 @@ function buildRacingLineOffsets(count, xs, zs, nx, nz, halfWidths, curvature) {
  * @param {Float32Array} raceOffset
  * @returns {Float32Array}
  */
-function buildRaceCurvature(count, xs, zs, nx, nz, raceOffset) {
-    const qx = new Float32Array(count);
-    const qz = new Float32Array(count);
+function buildRaceCurvature(count, spacing, xs, zs, nx, nz, raceOffset) {
+    const k = Math.max(1, Math.round(LINE_CURVATURE_STENCIL / spacing));
+    const qx = new Float64Array(count);
+    const qz = new Float64Array(count);
     for (let i = 0; i < count; i++) {
         qx[i] = xs[i] + raceOffset[i] * nx[i];
         qz[i] = zs[i] + raceOffset[i] * nz[i];
     }
 
-    let curv = new Float32Array(count);
+    const curv = new Float32Array(count);
     for (let i = 0; i < count; i++) {
-        const p = (i - 1 + count) % count;
-        const n = (i + 1) % count;
+        const p = (i - k + count) % count;
+        const n = (i + k) % count;
 
         const abx = qx[i] - qx[p];
         const abz = qz[i] - qz[p];
@@ -667,15 +865,11 @@ function buildRaceCurvature(count, xs, zs, nx, nz, raceOffset) {
 
         const cross = abx * bcz - abz * bcx; // 2·площ със знак
         const denom =
-            Math.hypot(abx, abz) * Math.hypot(bcx, bcz) * Math.hypot(acx, acz) || 1e-9;
+            Math.sqrt(abx * abx + abz * abz) *
+                Math.sqrt(bcx * bcx + bcz * bcz) *
+                Math.sqrt(acx * acx + acz * acz) || 1e-9;
 
         curv[i] = (2 * cross) / denom;
-    }
-
-    // Само 2 паса (не 4-те на осевата): повече изглаждане затъпява пика на
-    // хеърпина и ботовете влизат в него с излишна скорост.
-    for (let pass = 0; pass < 2; pass++) {
-        curv = smoothCyclic(curv);
     }
 
     return curv;
@@ -737,8 +931,11 @@ export function projectOnTrack(track, x, z, hint = null, out = {}) {
     const start = hint === null ? 0 : hint - window;
     const end = hint === null ? count : hint + window;
 
+    // The row walks with k and wraps at the end of the lap: the same rows in
+    // the same order as ((k % count) + count) % count, without two integer
+    // divisions per row (three projections per car per sim tick).
+    let i = ((start % count) + count) % count;
     for (let k = start; k < end; k++) {
-        const i = ((k % count) + count) % count;
         const dx = x - xs[i];
         const dz = z - zs[i];
         const distSq = dx * dx + dz * dz;
@@ -747,6 +944,7 @@ export function projectOnTrack(track, x, z, hint = null, out = {}) {
             bestDistSq = distSq;
             bestIndex = i;
         }
+        i = i === count - 1 ? 0 : i + 1;
     }
 
     // Отместването се мери спрямо нормалата в намерената точка.
@@ -789,8 +987,9 @@ export function heightAt(track, index, along) {
     const base = Math.floor(steps);
     const t = steps - base;
 
-    const a = ys[(((index + base) % count) + count) % count];
-    const b = ys[(((index + base + 1) % count) + count) % count];
+    const row = (((index + base) % count) + count) % count;
+    const a = ys[row];
+    const b = ys[row === count - 1 ? 0 : row + 1];
 
     return a + (b - a) * t;
 }
@@ -812,8 +1011,9 @@ export function bankAt(track, index, along) {
     const base = Math.floor(steps);
     const t = steps - base;
 
-    const a = bankSlope[(((index + base) % count) + count) % count];
-    const b = bankSlope[(((index + base + 1) % count) + count) % count];
+    const row = (((index + base) % count) + count) % count;
+    const a = bankSlope[row];
+    const b = bankSlope[row === count - 1 ? 0 : row + 1];
 
     return a + (b - a) * t;
 }

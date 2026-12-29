@@ -49,6 +49,9 @@ function circleFixture(float $radiusMetres, int $vertices, float $lat = 45.6, fl
 
 beforeEach(function () {
     $this->output = storage_path('framework/testing/tracks-'.bin2hex(random_bytes(4)));
+    // Кръгът само заема slug-а на Монца: ръчните корекции за истинската писта не намират контурите си около него.
+    // Its rows beside the road neither: they reach past the end of a lap of 5,027 m.
+    config(['game-landmarks.tracks.monza' => [], 'game-landmarks.near.monza' => []]);
 });
 
 afterEach(function () {
@@ -190,4 +193,24 @@ it('се проваля разбираемо при непознат slug', func
     ])->assertFailed();
 
     unlink($fixture['path']);
+});
+
+it('дава байт по байт файловете, с които играе сайтът', function (string $slug) {
+    $this->artisan('game:generate-tracks', ['--output' => $this->output, '--only' => $slug])->assertSuccessful();
+
+    expect(file_get_contents("{$this->output}/{$slug}.json"))->toBe(file_get_contents(public_path("game-tracks/{$slug}.json")));
+})->with([
+    'равна писта' => 'jeddah',
+    'с релеф' => 'red_bull_ring',
+    'с отместен старт' => 'monaco',
+]);
+
+it('казва, когато таблицата на свободната земя не е мерена на този файл', function () {
+    config(['game-near-rooms.jeddah.of' => 'another file']);
+
+    $this->artisan('game:generate-tracks', ['--output' => $this->output, '--only' => 'jeddah'])
+        ->expectsOutputToContain('без таблица на свободната земя')
+        ->assertSuccessful();
+
+    expect(json_decode((string) file_get_contents("{$this->output}/jeddah.json"), true)['landmarks']['near'])->not->toHaveKey('r');
 });

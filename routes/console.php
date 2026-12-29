@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\GameFailure;
 use App\Models\GameSessionEvent;
 use App\Models\GameVisit;
 use Illuminate\Foundation\Inspiring;
@@ -16,6 +17,14 @@ Artisan::command('inspire', function () {
 // посещенията — година (GameVisit); агрегатите в game_sessions остават.
 Schedule::command('model:prune', ['--model' => [GameSessionEvent::class, GameVisit::class]])
     ->dailyAt('04:10')
+    ->timezone('Europe/Sofia')
+    ->onOneServer();
+
+// Failure beacon rows (GameFailure) live RETENTION_DAYS (90), as the privacy
+// policy promises. A separate entry only because this file is shared; it can
+// be folded into the model:prune list above.
+Schedule::command('model:prune', ['--model' => [GameFailure::class]])
+    ->dailyAt('04:15')
     ->timezone('Europe/Sofia')
     ->onOneServer();
 
@@ -93,6 +102,15 @@ Schedule::command('game:weekly-channel --mode=wrap')
     ->onOneServer()
     ->withoutOverlapping(120);
 
+// Анти-чийт прегледът (W3.8): обиколка в 'review' се одобрява сама 48 ч след
+// маркирането, ако Йордан не реши по-рано във Filament — нищо в сайта не чака
+// модератор. Ежечасно, затова срокът се надвишава с най-много час. :12 не е
+// зает от новинарските слотове и channel:enqueue-news (виж по-долу).
+Schedule::command('game:review-sweep')
+    ->hourlyAt(12)
+    ->onOneServer()
+    ->withoutOverlapping(30);
+
 // Подсещане за неподадена прогноза. Проверява на кръгъл час, но вътрешният
 // guard (24-часов прозорец преди заключването + `newsletter_sends` по race_id)
 // пуска най-много едно писмо на кръг — обикновено петък вечер.
@@ -108,9 +126,11 @@ Schedule::command('f1:prediction-reminder')
 // Другата половина на уикенда: какво донесе прогнозата. Вечерта след
 // състезанието, когато резултатите вече са синхронизирани и точкувани —
 // вътрешният guard (последен ТОЧКУВАН кръг + newsletter_sends по race_id)
-// пуска най-много едно писмо на кръг. Флагът features.race_result_mail е
-// изключен, докато политиката не изброи и това писмо: дотогава командата
-// излиза, без да прати нищо.
+// пуска най-много едно писмо на кръг. Политиката изброява това писмо (от
+// 20.09.2026). Флагът features.race_result_mail е изключен по подразбиране
+// заради първата версия, която вървеше назад по стари кръгове: включи го след
+// деплой на версията „само последното състезание, до 72 ч". Изключен —
+// командата излиза, без да прати нищо.
 Schedule::command('f1:race-result-mail')
     ->dailyAt('21:30')
     ->timezone('Europe/Sofia')

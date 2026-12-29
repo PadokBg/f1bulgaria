@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
+use App\Support\PublicName;
 use Database\Factories\UserFactory;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Panel;
@@ -77,6 +78,15 @@ class User extends Authenticatable implements FilamentUser
     public function isBanned(): bool
     {
         return $this->banned_at !== null;
+    }
+
+    /**
+     * „Иван П." — the only form of a member's name that boards, promos and
+     * posts show to other people. See {@see PublicName::short()}.
+     */
+    public function publicName(): string
+    {
+        return PublicName::short($this->name);
     }
 
     /** @return BelongsTo<Driver, $this> */

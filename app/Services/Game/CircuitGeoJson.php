@@ -9,8 +9,8 @@ use Illuminate\Support\Facades\Http;
 /**
  * Достъп до изходните очертания на пистите (bacinger/f1-circuits).
  *
- * Данните произхождат от OpenStreetMap и се ползват под ODbL — виж
- * config/game.php за атрибуцията.
+ * Данните са под MIT License (© Tomislav Bacinger) — виж
+ * public/game-tracks/LICENSE.txt за атрибуцията.
  */
 class CircuitGeoJson
 {

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Game;
 
+use App\Models\GameFailure;
 use App\Models\GameSession;
+use App\Models\GameVisit;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
@@ -25,7 +27,9 @@ class GameSessionTelemetry
         return $user->gameSessions()->firstOrCreate(['client_id' => $data['client_id']], [
             ...$attributes,
             'status' => 'active',
-            'context' => $data['context'] ?? [],
+            // The client may send null for a value it could not read (GPU
+            // family, render tier); an unknown value is not stored as noise.
+            'context' => array_filter($data['context'] ?? [], fn (mixed $value): bool => $value !== null),
             'last_seen_at' => now(),
         ]);
     }
@@ -94,18 +98,41 @@ class GameSessionTelemetry
      */
     private function normalize(array $data): array
     {
+        // W4.18's keys say nothing when null (an unknown load time, no sound
+        // module yet), so a null is not stored. lap_ms keeps its null: there
+        // it means the untimed first race lap.
+        foreach ([...array_keys(GameVisit::NUMBER_LIMITS), 'audio_state', 'audio_model', 'muted'] as $key) {
+            if (array_key_exists($key, $data) && $data[$key] === null) {
+                unset($data[$key]);
+            }
+        }
+        foreach (array_keys(GameVisit::NUMBER_LIMITS) as $key) {
+            if (isset($data[$key])) {
+                $data[$key] = (int) $data[$key];
+            }
+        }
         foreach (['progress', 'speed', 'max_speed', 'frame_ms', 'render_scale'] as $key) {
             if (array_key_exists($key, $data) && is_numeric($data[$key])) {
                 $data[$key] = round((float) $data[$key], 3);
             }
         }
-        foreach (['sector', 'lap_ms', 'lap_number', 'race_position', 'warnings'] as $key) {
+        foreach (['sector', 'lap_ms', 'lap_number', 'race_position', 'warnings', 'canvas_width', 'canvas_height', 'cadence_releases'] as $key) {
             if (array_key_exists($key, $data) && $data[$key] !== null) {
                 $data[$key] = (int) $data[$key];
             }
         }
-        if (array_key_exists('lap_valid', $data)) {
-            $data['lap_valid'] = filter_var($data['lap_valid'], FILTER_VALIDATE_BOOLEAN);
+        foreach (['lap_valid', 'fullscreen', 'visible', 'muted'] as $key) {
+            if (array_key_exists($key, $data)) {
+                $data[$key] = filter_var($data[$key], FILTER_VALIDATE_BOOLEAN);
+            }
+        }
+        // Both are regex-validated codes, which slugified error text or a GPU
+        // renderer string would pass too. Redact instead of rejecting: a 422
+        // here would stall the run's whole event queue.
+        foreach (['error_code', 'detail'] as $key) {
+            if (isset($data[$key])) {
+                $data[$key] = GameFailure::safeDetail((string) $data[$key]);
+            }
         }
 
         return $data;

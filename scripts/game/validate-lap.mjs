@@ -8,27 +8,52 @@
  *
  * payload: { "trackFile": "/path/to/monza.json", "trace": "<encodeTrace JSON>" }
  * изход:   { "status": "finished|incomplete|version_mismatch|bad_trace",
- *            "lapMs": 84123|null, "sectorsMs": [..]|null, "valid": true|false }
+ *            "lapMs": 84123|null, "sectorsMs": [..]|null, "valid": true|false,
+ *            "steerClass": "digital"|"analog"|null }
  *
- * Детерминизъм: V8 → V8 (Chrome/Edge клиенти) е бит-идентичен; други
- * двигатели (Firefox/Safari) може да се разминат с милисекунди заради
- * Math.sin/cos — затова PHP страната сравнява с толеранс, не точно.
+ * steerClass (W3.8, sim.js steerClassOf): 'digital' when every steer byte is
+ * on the 1/8 ladder keys, buttons and the steering shaper record, else
+ * 'analog'; null when the trace was refused before the replay (bad_trace,
+ * version_mismatch). Informational: it never changes the verdict.
+ *
+ * Since SIM v4 every solo lap is driven from the solo spawn and its trace is
+ * recorded from there (trace.start = {spawn}). The replay starts the car at
+ * rest on the spawn the SERVER computes and runs the run-up too, so the
+ * client controls nothing but its inputs: no start speed, position or
+ * track-limits state to forge. A trace with a line snapshot (restoreForReplay)
+ * is a client that skipped the spawn for a rolling start and is refused.
+ *
+ * Determinism: the replay must be BIT-EXACT with the client. The sim uses
+ * only + − × / √ and dmath.js for trigonometry, never Math.sin/cos/tan/
+ * atan2/hypot/pow (those differ between engines, even between Chrome and
+ * Node, both V8). A divergence is never "a few milliseconds": one ulp either
+ * vanishes or grows into a different run, which then ends 'incomplete' or
+ * with another time. dmath-selftest.mjs guards the sources and compares
+ * Chrome with Node. The PHP tolerance only absorbs the claimed number;
+ * the stored time is always the replayed one.
  */
 
 import { readFileSync } from 'node:fs';
 
-import { SIM_VERSION, createSimFromData, decodeTrace, encodeFrames, readTraceInput } from '../../resources/js/game/sim.js';
-import { projectOnTrack } from '../../resources/js/game/track.js';
+import {
+    SIM_VERSION,
+    createSimFromData,
+    decodeTrace,
+    encodeFrames,
+    replaySoloTrace,
+    soloSpawnIndex,
+    steerClassOf,
+} from '../../resources/js/game/sim.js';
 
 const payloadPath = process.argv[2];
 
 if (!payloadPath) {
-    console.log(JSON.stringify({ status: 'bad_trace', lapMs: null, sectorsMs: null, valid: false }));
+    console.log(JSON.stringify({ status: 'bad_trace', lapMs: null, sectorsMs: null, valid: false, steerClass: null }));
     process.exit(0);
 }
 
 const fail = (status) => {
-    console.log(JSON.stringify({ status, lapMs: null, sectorsMs: null, valid: false }));
+    console.log(JSON.stringify({ status, lapMs: null, sectorsMs: null, valid: false, steerClass: null }));
     process.exit(0);
 };
 
@@ -53,85 +78,18 @@ if (trace.v !== SIM_VERSION) {
 }
 
 const sim = createSimFromData(trackData);
-// Ако преиграваният трейс съдържа непълна обиколка, re-arm-ът би пуснал
-// запис НА сървъра — безвреден за физиката, но безсмислена памет.
-sim.recordEnabled = false;
 
-// Санитарни проверки на стартовия снапшот — клиентът го контролира изцяло.
-// Честният запис тръгва ТОЧНО от прекосяването на стартовата линия (там
-// се въоръжава хронометърът); изкован старт на 2/3 от обиколката би минал
-// „пълна обиколка" с 1/3 каране.
-{
-    const s = trace.start;
-    const numbers = [
-        s.x,
-        s.z,
-        s.heading,
-        s.vForward,
-        s.vLateral,
-        s.steer,
-        s.throttlePedal,
-        s.brakePedal,
-        s.yawRate,
-        s.slip,
-        s.lastProgress,
-    ];
-
-    if (!numbers.every((v) => Number.isFinite(v)) || !Number.isInteger(s.hint) || !Number.isInteger(s.sector)) {
-        fail('bad_trace');
-    }
-    // Track-limits снапшотът (v2): броячите пътуват с трейса, за да е
-    // lapValid идентичен на живото — но клиентът ги контролира, затова
-    // граници. cut > CUT_COOLDOWN или отрицателен offTrack са фалшификат.
-    if (
-        !Number.isInteger(s.offTrack) || s.offTrack < 0 || s.offTrack > 200000 ||
-        !Number.isInteger(s.cut) || s.cut < 0 || s.cut > 600
-    ) {
-        fail('bad_trace');
-    }
-    if (
-        Math.abs(s.vForward) > 97 ||
-        Math.abs(s.vLateral) > 105 ||
-        Math.abs(s.steer) > 1 ||
-        s.throttlePedal < 0 || s.throttlePedal > 1 ||
-        s.brakePedal < 0 || s.brakePedal > 1
-    ) {
-        fail('bad_trace');
-    }
-
-    const projection = projectOnTrack(sim.track, s.x, s.z, null, {});
-    const progress = projection.distance / sim.track.length;
-    // Честното въоръжаване става на ТИКА на пресичане: най-много ~0.8 м след
-    // линията (една стъпка при пълна скорост). Старият праг 0.15 подаряваше
-    // цели 15% от обиколката на кован старт.
-    const nearLine = progress > 0.995 || progress < 0.01;
-    const onSurface = Math.abs(projection.lateral) < sim.track.halfWidths[projection.index] + 2.5;
-
-    if (!nearLine || !onSurface) {
-        fail('bad_trace');
-    }
+// The trace names its spawn only so that a client with another spawn (or a
+// rolling start) fails here; the replay takes the start from the track.
+if (trace.start.spawn !== soloSpawnIndex(sim.track)) {
+    fail('bad_trace');
 }
-
-sim.restoreForReplay(trace.start);
 
 // Преиграването „снима" обиколката: кадрите стават сървърният дух на
 // потребителя (дуелите „Карай срещу…" в класацията). Входовете се записват
 // повторно покрай тях — шепа килобайти, изхвърлят се.
-sim.recording = true;
-
-const input = { steer: 0, throttle: 0, brake: 0 };
-const ticks = Math.floor(trace.inputs.length / 2);
-let finished = null;
-
-for (let i = 0; i < ticks; i++) {
-    readTraceInput(trace.inputs, i, input);
-    const event = sim.tick(input);
-
-    if (event?.type === 'finished') {
-        finished = event;
-        break;
-    }
-}
+const finished = replaySoloTrace(sim, trace);
+const steerClass = steerClassOf(trace.inputs);
 
 console.log(
     JSON.stringify(
@@ -145,7 +103,8 @@ console.log(
                 // Кадрите на духа — само при валидна обиколка (невалидната
                 // не влиза в класацията, няма срещу кого да се кара).
                 frames: finished.valid && finished.frames ? encodeFrames(finished.frames) : null,
+                steerClass,
             }
-            : { status: 'incomplete', lapMs: null, sectorsMs: null, valid: false }
+            : { status: 'incomplete', lapMs: null, sectorsMs: null, valid: false, steerClass }
     )
 );

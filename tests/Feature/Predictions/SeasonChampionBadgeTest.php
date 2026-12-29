@@ -2,14 +2,12 @@
 
 declare(strict_types=1);
 
-use App\Models\Badge;
 use App\Models\Prediction;
 use App\Models\PredictionScore;
 use App\Models\Race;
 use App\Models\Result;
 use App\Models\Season;
 use App\Models\User;
-use App\Services\Badges\BadgeService;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function () {
@@ -17,11 +15,7 @@ beforeEach(function () {
     Http::preventStrayRequests();
     Http::fake(['*' => Http::response(['MRData' => ['RaceTable' => ['Races' => []]]], 200)]);
 
-    Badge::factory()->create([
-        'slug' => 'season-champion',
-        'name' => BadgeService::DEFINITIONS['season-champion']['name'],
-        'description' => BadgeService::DEFINITIONS['season-champion']['description'],
-    ]);
+    // The „Шампион на сезона" row comes from the sync_badge_definitions migration.
 });
 
 /** Сезон, в който всички кръгове имат резултат от състезание. */

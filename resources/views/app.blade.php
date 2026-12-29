@@ -38,7 +38,7 @@
             <meta property="og:image:width" content="{{ $size[0] }}">
             <meta property="og:image:height" content="{{ $size[1] }}">
         @endif
-        <meta property="og:image:alt" content="{{ $seo->socialTitle() }}">
+        <meta property="og:image:alt" content="{{ $seo->resolvedImageAlt() }}">
         <meta property="og:locale" content="bg_BG">
         @if ($seo->publishedAt())
             <meta property="article:published_time" content="{{ $seo->publishedAt() }}">
@@ -49,7 +49,7 @@
         <meta name="twitter:title" content="{{ $seo->socialTitle() }}">
         <meta name="twitter:description" content="{{ $seo->resolvedDescription() }}">
         <meta name="twitter:image" content="{{ $seo->resolvedImage() }}">
-        <meta name="twitter:image:alt" content="{{ $seo->socialTitle() }}">
+        <meta name="twitter:image:alt" content="{{ $seo->resolvedImageAlt() }}">
 
         {{-- Структурирани данни за търсачките. НЕ ги връщай в шаблона — Blade
              компилира "@context" като директива дори в PHP стринг (виж SeoSchema). --}}
@@ -86,6 +86,10 @@
                 <a href="{{ route('standings') }}">Класиране</a> ·
                 <a href="{{ route('teams.index') }}">Отбори</a> ·
                 <a href="{{ route('drivers.index') }}">Пилоти</a>
+                {{-- /game връща 404 при изключен флаг — не водим ботовете там. --}}
+                @if (config('features.game'))
+                    · <a href="{{ route('game') }}">Игра</a>
+                @endif
             </nav>
         </noscript>
     </body>

@@ -1,6 +1,6 @@
 /** Regression tests for gameplay observations, independent of the verified leaderboard. */
 import assert from 'node:assert/strict';
-import { createSessionTracker, sendSessionEvents, sessionDeviceContext } from '../../resources/js/game/sessionTracker.js';
+import { createSessionTracker, firstMinuteData, loadNumbers, sendGameVisit, sendSessionEvents, sessionDeviceContext } from '../../resources/js/game/sessionTracker.js';
 
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const deferred = () => {
@@ -205,17 +205,18 @@ await check('formation is not 99% completion; backwards sector movement and inva
     h.tracker.start(metadata);
     h.tracker.observe({ ...sample, phase: 'formation', trackProgress: 0.999 });
     h.tracker.heartbeat();
-    // Half an out-lap is real progress; the grid slot just before the line is not.
+    // Half an out-lap is real progress; the slot just before the line is not.
     h.tracker.observe({ ...sample, phase: 'formation', trackProgress: 0.42 });
     h.tracker.heartbeat();
-    // Solo starts ON the line: 95 % of the out-lap is real progress too.
+    // Once the car has been around (0.42 → 0.95 never crossed the line), the
+    // tail is still "before the line" until a crossing: solo is no exception.
     h.tracker.observe({ ...sample, phase: 'formation', trackProgress: 0.95 });
     h.tracker.heartbeat();
     for (const sector of [1, 2, 1, 2, 3, 2, 3]) h.tracker.observe({ ...sample, sector, lapValid: false });
     await h.tracker.flush();
-    assert.equal(h.events().find((event) => event.type === 'heartbeat').data.progress, 0.999);
+    assert.equal(h.events().find((event) => event.type === 'heartbeat').data.progress, 0);
     assert.equal(h.events().filter((event) => event.type === 'heartbeat')[1].data.progress, 0.42);
-    assert.equal(h.events().filter((event) => event.type === 'heartbeat')[2].data.progress, 0.95);
+    assert.equal(h.events().filter((event) => event.type === 'heartbeat')[2].data.progress, 0);
 
     // Race grid: the tail before the line is 0 until the first crossing, then real.
     const race = harness();
@@ -229,6 +230,49 @@ await check('formation is not 99% completion; backwards sector movement and inva
     const beats = race.events().filter((event) => event.type === 'heartbeat');
     assert.equal(beats[0].data.progress, 0);
     assert.equal(beats[1].data.progress, 0.95);
+
+    // Solo spawn on the final straight (sim.soloSpawnIndex, progress ≈ 0.93):
+    // the run-up to the line is the start, not 93 % of a lap. Progress stays 0
+    // until the first crossing, then follows the car, the tail included.
+    // The sector follows suit: the game reports sector 3 on the spawn (the
+    // tail of the lap behind), the session says 1 until the line.
+    const spawn = harness();
+    spawn.tracker.start(metadata);
+    spawn.advance(400);
+    for (const trackProgress of [0.93, 0.955, 0.998]) {
+        spawn.tracker.observe({ ...sample, phase: 'formation', sector: 3, trackProgress });
+        spawn.tracker.heartbeat();
+    }
+    for (const [trackProgress, sector] of [[0.004, 1], [0.31, 1], [0.5, 2], [0.92, 3]]) {
+        spawn.tracker.observe({ ...sample, sector, trackProgress });
+        spawn.tracker.heartbeat();
+    }
+    await spawn.tracker.flush();
+    const spawnBeats = spawn.events().filter((event) => event.type === 'heartbeat');
+    assert.deepEqual(spawnBeats.map((event) => event.data.progress), [0, 0, 0, 0.004, 0.31, 0.5, 0.92]);
+    assert.deepEqual(spawnBeats.map((event) => event.data.sector), [1, 1, 1, 1, 1, 2, 3]);
+    // The run-up's 'moving' event carries the same snapshot.
+    assert.deepEqual(
+        spawn.events().filter((event) => event.type === 'moving').map((event) => [event.data.sector, event.data.progress]),
+        [[1, 0]],
+    );
+    // A player who quits on the run-up ends in sector 1 (GameSessionTelemetry's last_sector).
+    const quitter = harness();
+    quitter.tracker.start(metadata);
+    quitter.tracker.observe({ ...sample, phase: 'formation', sector: 3, trackProgress: 0.96 });
+    quitter.tracker.end('quit');
+    await quitter.tracker.flush();
+    assert.deepEqual([quitter.events().at(-1).type, quitter.events().at(-1).data.sector], ['quit', 1]);
+    // Race grid: the slot before the line is sector 1 too, then the real sector.
+    const grid = harness();
+    grid.tracker.start({ ...metadata, mode: 'race' });
+    grid.tracker.observe({ ...sample, phase: 'formation', sector: 3, trackProgress: 0.993 });
+    grid.tracker.heartbeat();
+    grid.tracker.observe({ ...sample, phase: 'formation', sector: 1, trackProgress: 0.02 });
+    grid.tracker.observe({ ...sample, phase: 'formation', sector: 3, trackProgress: 0.95 });
+    grid.tracker.heartbeat();
+    await grid.tracker.flush();
+    assert.deepEqual(grid.events().filter((event) => event.type === 'heartbeat').map((event) => event.data.sector), [1, 3]);
     assert.deepEqual(h.events().filter((event) => event.type === 'sector').map((event) => event.data.sector), [1, 2, 3]);
     assert.equal(h.events().filter((event) => event.type === 'lap_invalidated').length, 1);
     assert.equal(h.events().filter((event) => event.type === 'moving').length, 1);
@@ -347,7 +391,7 @@ await check('an offline event queue stays bounded and preserves completion after
 await check('invalid samples cannot create NaN metrics or invalid lap durations', async () => {
     const h = harness({ onSession: () => { throw new Error('UI callback failure'); } });
     h.tracker.start(metadata);
-    h.tracker.observe({ ...sample, speed: NaN, frameMs: Infinity, trackProgress: Infinity, renderScale: NaN, qualityTier: 'unknown' });
+    h.tracker.observe({ ...sample, speed: NaN, frameMs: Infinity, trackProgress: Infinity, renderScale: NaN, qualityTier: 'unknown', cadenceReleases: NaN });
     h.tracker.lapCompleted({ lapMs: NaN, valid: true });
     h.tracker.lapCompleted({ lapMs: 0, valid: true });
     h.tracker.end();
@@ -359,6 +403,19 @@ await check('invalid samples cannot create NaN metrics or invalid lap durations'
     assert.equal(data.progress, 0);
     assert.equal(data.render_scale, 1);
     assert.equal(data.quality_tier, 'manual');
+    assert.equal(data.cadence_releases, 0);
+});
+
+await check('cadence-lock releases reach every event as a whole count within the server range', async () => {
+    const h = harness();
+    h.tracker.start(metadata);
+    h.tracker.observe({ ...sample, cadenceReleases: 2 });
+    h.tracker.heartbeat();
+    h.tracker.observe({ ...sample, cadenceReleases: 5000.4 });
+    h.tracker.heartbeat();
+    await h.tracker.flush();
+    const beats = h.events().filter((event) => event.type === 'heartbeat');
+    assert.deepEqual(beats.map((event) => event.data.cadence_releases), [2, 1000]);
 });
 
 await check('HTTP delivery uses same-origin CSRF credentials and propagates rejected requests to the retry layer', async () => {
@@ -400,11 +457,187 @@ await check('device context reports coarse iPhone/iPad browser data without stor
         // (decimal:0,4 would reject the whole session start).
         Object.defineProperty(globalThis, 'window', { configurable: true, value: { innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 4 / 3 } });
         assert.equal(sessionDeviceContext().pixel_ratio, 1.333);
+
+        // Brave sends Chrome's user agent: only navigator.brave (passed in by
+        // the page) makes it 'brave'. Without the flag nothing changes, so an
+        // older server that does not list 'brave' keeps accepting the start.
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36', maxTouchPoints: 5 } });
+        assert.equal(sessionDeviceContext().browser, 'chrome');
+        assert.equal(sessionDeviceContext({}).browser, 'chrome');
+        assert.equal(sessionDeviceContext({ brave: 'yes' }).browser, 'chrome');
+        const brave = sessionDeviceContext({ brave: true });
+        assert.equal(brave.browser, 'brave');
+        assert.equal(brave.os, 'android');
+        assert.deepEqual(Object.keys(brave), ['viewport_width', 'viewport_height', 'pixel_ratio', 'browser', 'os']);
     } finally {
         if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
         else delete globalThis.navigator;
         if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
         else delete globalThis.window;
+    }
+});
+
+// W4.18: the first minute (load numbers, first-minute numbers, the sound at a run's end, the visit POST).
+await check('start and heartbeat carry the given data; without it the events are exactly as before', async () => {
+    const h = harness();
+    h.tracker.start(metadata, { load_ms: 16000, warmup_ms: 2300, chunk_ms: null, glb_ms: 800, tex_ms: null });
+    h.tracker.heartbeat(firstMinuteData({ programs: 143, longestFrameMs: 123 }, 2));
+    h.tracker.heartbeat();
+    h.tracker.start(metadata);
+    await h.tracker.flush();
+    const [started, minute, plain] = h.events('attempt-1');
+    assert.deepEqual(started.data, { progress: 0, max_speed: 0, lap_number: 0, load_ms: 16000, warmup_ms: 2300, chunk_ms: null, glb_ms: 800, tex_ms: null });
+    assert.deepEqual(minute.data, { progress: 0, max_speed: 0, lap_number: 0, programs: 143, long_frame_ms: 120, stage_changes: 2 });
+    assert.deepEqual(plain.data, { progress: 0, max_speed: 0, lap_number: 0 });
+    const restarted = h.events('attempt-1').at(-1);
+    assert.equal(restarted.type, 'restarted');
+    assert.deepEqual(restarted.data, { progress: 0, max_speed: 0, lap_number: 0 });
+    assert.deepEqual(h.events('attempt-2')[0].data, { progress: 0, max_speed: 0, lap_number: 0 });
+});
+
+await check('first-minute numbers are rounded, capped and always carry all three keys', async () => {
+    assert.deepEqual(firstMinuteData({ programs: 143.4, longestFrameMs: 125 }, 3), { programs: 143, long_frame_ms: 130, stage_changes: 3 });
+    assert.deepEqual(firstMinuteData({ programs: 9999, longestFrameMs: 25_000 }, 80), { programs: 2000, long_frame_ms: 10_000, stage_changes: 50 });
+    assert.deepEqual(firstMinuteData(undefined, undefined), { programs: null, long_frame_ms: null, stage_changes: null });
+    assert.deepEqual(firstMinuteData({ programs: -1, longestFrameMs: Number.NaN }, null), { programs: null, long_frame_ms: null, stage_changes: null });
+    assert.deepEqual(firstMinuteData({ programs: '12', longestFrameMs: Infinity }, true), { programs: null, long_frame_ms: null, stage_changes: null });
+});
+
+await check('every terminal event carries endData(); other events and a throwing endData never do', async () => {
+    let audio = { audio_state: 'running', audio_model: 'v6-hybrid', muted: false };
+    const h = harness({ endData: () => audio });
+    h.tracker.start(metadata);
+    h.tracker.observe(sample);
+    h.tracker.heartbeat();
+    h.tracker.end('quit');
+    audio = { audio_state: 'suspended', audio_model: 'v10', muted: true };
+    h.tracker.start({ ...metadata, mode: 'race' });
+    h.tracker.lapCompleted({ lapMs: 61_000, valid: true });
+    h.tracker.end('race_completed', { race_position: 3 });
+    await h.tracker.flush();
+    const first = h.events('attempt-1');
+    assert.deepEqual(first.map((event) => event.type), ['started', 'moving', 'sector', 'heartbeat', 'quit']);
+    for (const event of first.slice(0, -1)) assert.equal('audio_state' in event.data, false, event.type);
+    assert.deepEqual(first.at(-1).data, { ...first.at(-1).data, audio_state: 'running', audio_model: 'v6-hybrid', muted: false });
+    const second = h.events('attempt-2');
+    assert.deepEqual(second.map((event) => [event.type, event.data.audio_state ?? null]), [['started', null], ['lap_completed', 'suspended'], ['race_completed', 'suspended']]);
+    assert.equal(second.at(-1).data.race_position, 3);
+
+    const broken = harness({ endData: () => { throw new Error('no audio module'); } });
+    broken.tracker.start(metadata);
+    broken.tracker.start(metadata);
+    await broken.tracker.flush();
+    const restarted = broken.events('attempt-1').at(-1);
+    assert.equal(restarted.type, 'restarted');
+    assert.deepEqual(restarted.data, { progress: 0, max_speed: 0, lap_number: 0 });
+    assert.equal(broken.events('attempt-2')[0].type, 'started');
+});
+
+/** A fake Performance API: marks by name, resources as { name, startTime, responseEnd }. */
+const fakePerformance = (marks, resources = []) => ({
+    getEntriesByName: (name, type) => (type === 'mark' ? (marks[name.replace('padok:', '')] ?? []).map((startTime) => ({ name, startTime })) : []),
+    getEntriesByType: (type) => (type === 'resource' ? resources : []),
+});
+
+await check('loadNumbers measures click to ready, warm-up to ready and the three file groups, rounded to 100 ms', async () => {
+    const origin = 'https://padok.bg';
+    const numbers = loadNumbers(fakePerformance({ click: [1000], warmup: [9100], ready: [17049] }, [
+        { name: `${origin}/build/assets/Game-BJ2hI8Zh.js`, startTime: 1100, responseEnd: 4160 },
+        { name: `${origin}/game-models/padok-car.glb?v=cc017c32`, startTime: 4200, responseEnd: 6449 },
+        { name: `${origin}/game-textures/asphalt/albedo.jpg?v=1`, startTime: 4300, responseEnd: 5000 },
+        { name: `${origin}/game-textures/grass/albedo.jpg?v=1`, startTime: 4250, responseEnd: 7360 },
+        { name: `${origin}/game-textures/gravel/albedo.jpg?v=1`, startTime: 18_000, responseEnd: 19_000 },
+        { name: `${origin}/build/assets/Index-9vGpmTqs.js`, startTime: 900, responseEnd: 990 },
+        { name: `${origin}/game/visit`, startTime: 1200, responseEnd: 1300 },
+    ]));
+    assert.deepEqual(numbers, { load_ms: 16000, warmup_ms: 7900, chunk_ms: 3100, glb_ms: 2200, tex_ms: 3100 });
+});
+
+await check('loadNumbers: a missing mark or file is null, the latest marks count, padok:started stands in for ready', async () => {
+    const origin = 'https://padok.bg';
+    const chunk = { name: `${origin}/build/assets/Game-BJ2hI8Zh.js`, startTime: 500, responseEnd: 2600 };
+    // The lobby prefetched the chunk before the click: no chunk number.
+    assert.deepEqual(loadNumbers(fakePerformance({ click: [1000], ready: [5000] }, [chunk])), { load_ms: 4000, warmup_ms: null, chunk_ms: null, glb_ms: null, tex_ms: null });
+    // No click mark: nothing can be measured.
+    assert.deepEqual(loadNumbers(fakePerformance({ warmup: [2000], ready: [5000] }, [chunk])), { load_ms: null, warmup_ms: null, chunk_ms: null, glb_ms: null, tex_ms: null });
+    // A second load: the latest click and ready; a warm-up before that click does not count.
+    assert.deepEqual(loadNumbers(fakePerformance({ click: [1000, 20_000], warmup: [3000], ready: [6000, 26_040] })), { load_ms: 6000, warmup_ms: null, chunk_ms: null, glb_ms: null, tex_ms: null });
+    // A ready before the latest click (marks out of order): no load time.
+    assert.equal(loadNumbers(fakePerformance({ click: [9000], ready: [5000] })).load_ms, null);
+    assert.equal(loadNumbers(fakePerformance({ click: [1000], started: [3449] })).load_ms, 2400);
+    // Capped at the server's 600,000 ms.
+    assert.equal(loadNumbers(fakePerformance({ click: [0], ready: [900_000] })).load_ms, 600_000);
+    // No usable Performance API: no numbers, no exception.
+    assert.deepEqual(loadNumbers(null), {});
+    assert.deepEqual(loadNumbers({}), {});
+});
+
+await check('sendGameVisit posts same-origin with the CSRF header and keepalive, and never throws', async () => {
+    const previousFetch = globalThis.fetch;
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+        Object.defineProperty(globalThis, 'document', { configurable: true, value: { cookie: 'other=x; XSRF-TOKEN=signed%3Dtoken' } });
+        let captured;
+        globalThis.fetch = async (url, options) => { captured = { url, options }; return { ok: true }; };
+        const payload = { kind: 'abandon', track: 'monza', device: 'mobile' };
+        assert.equal(await sendGameVisit(payload, true), true);
+        assert.equal(captured.url, '/game/visit');
+        assert.equal(captured.options.method, 'POST');
+        assert.equal(captured.options.credentials, 'same-origin');
+        assert.equal(captured.options.keepalive, true);
+        assert.equal(captured.options.headers['X-XSRF-TOKEN'], 'signed=token');
+        assert.deepEqual(JSON.parse(captured.options.body), payload);
+        assert.equal(await sendGameVisit(payload), true);
+        assert.equal(captured.options.keepalive, false);
+        globalThis.fetch = async () => ({ ok: false, status: 422 });
+        assert.equal(await sendGameVisit(payload), false);
+        globalThis.fetch = async () => { throw new TypeError('offline'); };
+        assert.equal(await sendGameVisit(payload), false);
+        delete globalThis.document;
+        globalThis.fetch = async () => ({ ok: true });
+        assert.equal(await sendGameVisit(payload), false);
+    } finally {
+        globalThis.fetch = previousFetch;
+        if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+        else delete globalThis.document;
+    }
+});
+
+await check('a batch the server refuses with 422 is dropped, any other error keeps the retry', async () => {
+    const previousFetch = globalThis.fetch;
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let calls = 0;
+    let status = 422;
+    try {
+        Object.defineProperty(globalThis, 'document', { configurable: true, value: { cookie: '' } });
+        globalThis.fetch = async () => { calls++; return { ok: false, status }; };
+        const h = harness({ sendEvents: sendSessionEvents });
+        h.tracker.start(metadata);
+        await h.tracker.flush();
+        assert.equal(calls, 1);
+        assert.equal(h.tracker.current.queue.length, 0, 'the refused batch is gone');
+        h.tracker.heartbeat();
+        await h.tracker.flush();
+        assert.equal(calls, 2, 'only the new event is sent; nothing is retried');
+        assert.equal(h.tracker.current.queue.length, 0);
+
+        for (status of [500, 429, 419]) {
+            h.tracker.heartbeat();
+            await h.tracker.flush();
+            assert.equal(h.tracker.current.queue.length, 1, `a ${status} stays queued`);
+            const before = calls;
+            await h.tracker.flush();
+            assert(calls > before, `a ${status} is retried`);
+            status = 204;
+            globalThis.fetch = async () => { calls++; return { ok: true, status: 204 }; };
+            await h.tracker.flush();
+            assert.equal(h.tracker.current.queue.length, 0);
+            globalThis.fetch = async () => { calls++; return { ok: false, status }; };
+        }
+    } finally {
+        globalThis.fetch = previousFetch;
+        if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+        else delete globalThis.document;
     }
 });
 

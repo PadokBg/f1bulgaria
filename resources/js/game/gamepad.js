@@ -44,6 +44,8 @@ const BUTTON_SHIFT_UP = 5;
 const BUTTON_A = 0;
 const BUTTON_B = 1;
 const BUTTON_X = 2;
+/** Y: visor tear-off (plan X18; PDK-26 binds nothing on the gamepad, so Y is free). */
+const BUTTON_TEAR_OFF = 3;
 
 /** Състояние между кадрите: фронтове на бъмперите и последният импулс. */
 const pad = {
@@ -51,6 +53,8 @@ const pad = {
     shiftUpHeld: false,
     shiftDownHeld: false,
     pendingShift: 0,
+    tearOffHeld: false,
+    pendingTearOff: false,
     lastKerbPulse: 0,
 };
 
@@ -102,6 +106,19 @@ function buttonValue(gamepad, index) {
 }
 
 /**
+ * Y: a tear-off request on the press edge only (a held button asks once).
+ *
+ * @param {Gamepad} gamepad
+ */
+function readTearOffEdge(gamepad) {
+    const held = buttonValue(gamepad, BUTTON_TEAR_OFF) >= TRIGGER_THRESHOLD;
+    if (held && !pad.tearOffHeld) {
+        pad.pendingTearOff = true;
+    }
+    pad.tearOffHeld = held;
+}
+
+/**
  * Чете геймпада в `input` (в конвенцията на симулацията: + волан = физическо
  * надясно, което chase камерата показва вляво — Game обръща клавиатурата по
  * същия начин). Пише САМО когато има реален вход, за да не изтрива
@@ -116,6 +133,7 @@ export function readGamepad(input) {
     if (gamepad === null) {
         pad.shiftUpHeld = false;
         pad.shiftDownHeld = false;
+        pad.tearOffHeld = false;
         return false;
     }
 
@@ -145,14 +163,21 @@ export function readGamepad(input) {
     pad.shiftUpHeld = upHeld;
     pad.shiftDownHeld = downHeld;
 
+    readTearOffEdge(gamepad);
+
     const used = steer !== 0 || throttle > 0 || brake > 0;
     if (!used) {
         return false;
     }
 
-    input.steer = -steer;
-    input.throttle = throttle;
-    input.brake = brake;
+    // A worn stick rests beyond the dead zone: what the pad does not ask for stays with the keys, the touch or the automatic throttle.
+    if (Math.abs(steer) > Math.abs(input.steer)) {
+        input.steer = -steer;
+    }
+    if (throttle > 0 || brake > 0) {
+        input.throttle = throttle;
+        input.brake = brake;
+    }
 
     return true;
 }
@@ -167,6 +192,40 @@ export function consumeShift() {
     const shift = pad.pendingShift;
     pad.pendingShift = 0;
     return shift;
+}
+
+/**
+ * Read by Game every frame: true once per press of Y, a request to pull a
+ * visor tear-off (visor.requestTearOff). Presentation only: nothing reaches
+ * the input or the trace. Cleared here, like consumeShift.
+ *
+ * @returns {boolean}
+ */
+export function consumeTearOff() {
+    const requested = pad.pendingTearOff;
+    pad.pendingTearOff = false;
+    return requested;
+}
+
+/**
+ * The Y edge alone, for frames on which Game does not call readGamepad (the
+ * start procedure, #launchFrame; the replay): a Y pressed on the grid is
+ * seen there (the visor then applies the grid rule, plan X10), and a Y
+ * still held at lights out is not taken for a fresh press on the first
+ * driving frame. Reads nothing else and writes no input: the sticks,
+ * triggers and bumpers stay as readGamepad left them.
+ *
+ * @returns {boolean} Whether a controller is connected
+ */
+export function pollTearOffButton() {
+    const gamepad = activeGamepad();
+    if (gamepad === null) {
+        pad.tearOffHeld = false;
+        return false;
+    }
+    readTearOffEdge(gamepad);
+
+    return true;
 }
 
 /**

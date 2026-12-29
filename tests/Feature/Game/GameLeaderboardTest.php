@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 use App\Jobs\ValidateGameLapJob;
 use App\Models\GameLapRecord;
+use App\Models\Race;
+use App\Models\Season;
 use App\Models\User;
+use App\Services\Game\LeaderboardService;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Queue;
 
 beforeEach(function () {
@@ -44,7 +48,7 @@ it('показва празни рекорди в началото', function ()
         ]);
 });
 
-it('нулира класацията, профилите и духовете при sim v3', function () {
+it('нулира класацията, профилите и духовете при нова SIM версия', function () {
     $legacy = User::factory()->create(['name' => 'Стар рекорд']);
     $current = User::factory()->create(['name' => 'SIM v3']);
 
@@ -65,15 +69,16 @@ it('нулира класацията, профилите и духовете п
     $this->getJson('/game/leaderboard/monza')
         ->assertOk()
         ->assertJsonPath('bests.lap_ms', 90000)
-        ->assertJsonPath('top.0.name', 'SIM v3')
-        ->assertJsonMissing(['name' => 'Стар рекорд']);
+        // Boards print the short public name („SIM v3" → „SIM V.").
+        ->assertJsonPath('top.0.name', 'SIM V.')
+        ->assertJsonMissing(['name' => 'Стар Р.']);
 
     $this->getJson("/game/ghost/monza/{$legacy->id}")->assertNotFound();
     $this->getJson("/game/ghost/monza/{$current->id}")
         ->assertOk()
-        ->assertJsonPath('v', 3);
+        ->assertJsonPath('v', (int) config('game.sim_version'));
 
-    $stats = app(\App\Services\Game\LeaderboardService::class)->profileStats($legacy);
+    $stats = app(LeaderboardService::class)->profileStats($legacy);
     expect($stats['tracks_played'])->toBe(0);
 });
 
@@ -150,8 +155,8 @@ it('записва първата обиколка като лилава на п
         'track' => 'monza',
         'lap_ms' => 90000,
         'sectors' => [28000, 31000, 31000],
-        'trace' => '{"v":3,"start":{},"inputs":"AAAA"}',
-        'sim_version' => 3,
+        'trace' => sprintf('{"v":%d,"start":{},"inputs":"AAAA"}', config('game.sim_version')),
+        'sim_version' => (int) config('game.sim_version'),
     ])->assertOk();
 
     $response->assertJson([
@@ -173,8 +178,8 @@ it('лилаво само за подобрените полета и пази �
         'track' => 'monza',
         'lap_ms' => 90000,
         'sectors' => [30000, 30000, 30000],
-        'trace' => '{"v":3,"start":{},"inputs":"AAAA"}',
-        'sim_version' => 3,
+        'trace' => sprintf('{"v":%d,"start":{},"inputs":"AAAA"}', config('game.sim_version')),
+        'sim_version' => (int) config('game.sim_version'),
     ])->assertOk();
 
     // По-бърз S1, по-бавен S3, по-добра обиколка общо.
@@ -182,8 +187,8 @@ it('лилаво само за подобрените полета и пази �
         'track' => 'monza',
         'lap_ms' => 89000,
         'sectors' => [28000, 30000, 31000],
-        'trace' => '{"v":3,"start":{},"inputs":"AAAA"}',
-        'sim_version' => 3,
+        'trace' => sprintf('{"v":%d,"start":{},"inputs":"AAAA"}', config('game.sim_version')),
+        'sim_version' => (int) config('game.sim_version'),
     ])->assertOk();
 
     $response->assertJson([
@@ -224,16 +229,16 @@ it('по-бавна обиколка не е нито лилава, нито л�
         'track' => 'monza',
         'lap_ms' => 88000,
         'sectors' => [29000, 29000, 30000],
-        'trace' => '{"v":3,"start":{},"inputs":"AAAA"}',
-        'sim_version' => 3,
+        'trace' => sprintf('{"v":%d,"start":{},"inputs":"AAAA"}', config('game.sim_version')),
+        'sim_version' => (int) config('game.sim_version'),
     ])->assertOk();
 
     $response = $this->actingAs($user)->postJson('/game/lap', [
         'track' => 'monza',
         'lap_ms' => 95000,
         'sectors' => [31000, 32000, 32000],
-        'trace' => '{"v":3,"start":{},"inputs":"AAAA"}',
-        'sim_version' => 3,
+        'trace' => sprintf('{"v":%d,"start":{},"inputs":"AAAA"}', config('game.sim_version')),
+        'sim_version' => (int) config('game.sim_version'),
     ])->assertOk();
 
     $response->assertJson([
@@ -268,15 +273,15 @@ it('пази трейса, маркира pending и пуска валидира
         'track' => 'monza',
         'lap_ms' => 90000,
         'sectors' => [30000, 30000, 30000],
-        'trace' => '{"v":3,"start":{},"inputs":"AAA="}',
-        'sim_version' => 3,
+        'trace' => sprintf('{"v":%d,"start":{},"inputs":"AAA="}', config('game.sim_version')),
+        'sim_version' => (int) config('game.sim_version'),
     ])->assertOk();
 
     $record = GameLapRecord::query()->firstOrFail();
 
     expect($record->input_trace)->not->toBeNull()
         ->and($record->verify_status)->toBe('pending')
-        ->and($record->sim_version)->toBe(3);
+        ->and($record->sim_version)->toBe((int) config('game.sim_version'));
 
     Queue::assertPushed(
         ValidateGameLapJob::class,
@@ -354,7 +359,7 @@ it('духът е най-бързата обиколка С кадри, дори
     GameLapRecord::factory()->for($user)->create(['lap_ms' => 88000, 'verify_status' => 'verified']);
     GameLapRecord::factory()->for($user)->create([
         'lap_ms' => 90000,
-        'sim_version' => 3,
+        'sim_version' => (int) config('game.sim_version'),
         'verify_status' => 'verified',
         'ghost_frames' => 'кадри-на-90',
         'lap_ticks' => 10800,
@@ -370,7 +375,7 @@ it('сервира духа на потребител за дуел', function (
     $user = User::factory()->create(['name' => 'Призрак']);
     GameLapRecord::factory()->for($user)->create([
         'lap_ms' => 90500,
-        'sim_version' => 3,
+        'sim_version' => (int) config('game.sim_version'),
         'verify_status' => 'verified',
         'ghost_frames' => 'кадри-base64',
         'lap_ticks' => 10860,
@@ -379,7 +384,7 @@ it('сервира духа на потребител за дуел', function (
     $this->getJson("/game/ghost/monza/{$user->id}")
         ->assertOk()
         ->assertJson([
-            'v' => 3,
+            'v' => (int) config('game.sim_version'),
             'lap_ms' => 90500,
             'lap_ticks' => 10860,
             'frames' => 'кадри-base64',
@@ -415,4 +420,114 @@ it('pending и error обиколките продължават да се бр�
     $this->getJson('/game/leaderboard/monza')
         ->assertOk()
         ->assertJsonPath('bests.lap_ms', 91000);
+});
+
+it('всеки ред носи как е карана най-добрата му обиколка', function () {
+    $keys = User::factory()->create(['name' => 'Клавиатура']);
+    $pad = User::factory()->create(['name' => 'Геймпад']);
+    $waiting = User::factory()->create(['name' => 'Чакащ']);
+
+    GameLapRecord::factory()->for($keys)->create(['lap_ms' => 90000, 'verify_status' => 'verified', 'steer_class' => 'digital']);
+    GameLapRecord::factory()->for($pad)->create(['lap_ms' => 91000, 'verify_status' => 'verified', 'steer_class' => 'analog']);
+    // The replay has not run yet, so the best lap has no class; the slower,
+    // replayed lap's class must not stand in for it.
+    GameLapRecord::factory()->for($waiting)->create(['lap_ms' => 92000, 'verify_status' => 'pending']);
+    GameLapRecord::factory()->for($waiting)->create(['lap_ms' => 96000, 'verify_status' => 'verified', 'steer_class' => 'digital']);
+
+    $this->getJson('/game/leaderboard/monza')
+        ->assertOk()
+        ->assertJsonPath('top.0.user_id', $keys->id)
+        ->assertJsonPath('top.0.steer_class', 'digital')
+        ->assertJsonPath('top.1.user_id', $pad->id)
+        ->assertJsonPath('top.1.steer_class', 'analog')
+        ->assertJsonPath('top.2.user_id', $waiting->id)
+        ->assertJsonPath('top.2.lap_ms', 92000)
+        ->assertJsonPath('top.2.steer_class', null);
+});
+
+it('класът идва от по-бързата обиколка, а при равно време от по-новата', function () {
+    $mixed = User::factory()->create();
+    GameLapRecord::factory()->for($mixed)->create(['lap_ms' => 93000, 'verify_status' => 'verified', 'steer_class' => 'digital']);
+    GameLapRecord::factory()->for($mixed)->create(['lap_ms' => 90000, 'verify_status' => 'verified', 'steer_class' => 'analog']);
+
+    $tied = User::factory()->create();
+    GameLapRecord::factory()->for($tied)->create(['lap_ms' => 94000, 'verify_status' => 'verified', 'steer_class' => 'analog']);
+    GameLapRecord::factory()->for($tied)->create(['lap_ms' => 94000, 'verify_status' => 'verified', 'steer_class' => 'digital']);
+
+    $top = app(LeaderboardService::class)->topLaps('monza');
+
+    expect($top->pluck('steer_class', 'user_id')->all())->toBe([
+        $mixed->id => 'analog',
+        $tied->id => 'digital',
+    ]);
+});
+
+it('седмичният ред носи класа на най-добрата обиколка от седмицата', function () {
+    $season = Season::factory()->create(['year' => 2026]);
+    Race::factory()->create([
+        'season_id' => $season->id,
+        'jolpica_id' => 'monza',
+        'circuit' => 'Autodromo Nazionale di Monza',
+        'race_datetime_utc' => '2026-09-06 13:00:00',
+        'qualifying_datetime_utc' => '2026-09-05 14:00:00',
+    ]);
+    // Friday of the race week, which opened on Wednesday 02.09.
+    $this->travelTo(Carbon::parse('2026-09-04 10:00:00', 'UTC'));
+
+    $user = User::factory()->create();
+    GameLapRecord::factory()->for($user)->create([
+        'lap_ms' => 90000, 'verify_status' => 'verified', 'steer_class' => 'analog', 'created_at' => '2026-08-20 10:00:00',
+    ]);
+    GameLapRecord::factory()->for($user)->create([
+        'lap_ms' => 92000, 'verify_status' => 'verified', 'steer_class' => 'digital', 'created_at' => '2026-09-03 18:00:00',
+    ]);
+
+    $this->getJson('/game/leaderboard/monza')
+        ->assertOk()
+        ->assertJsonPath('top.0.lap_ms', 90000)
+        ->assertJsonPath('top.0.steer_class', 'analog')
+        ->assertJsonPath('weekly.0.lap_ms', 92000)
+        ->assertJsonPath('weekly.0.steer_class', 'digital');
+});
+
+it('казва колко души има в класацията и брои новия веднага след записа', function () {
+    $rival = User::factory()->create();
+    GameLapRecord::factory()->for($rival)->create(['lap_ms' => 89000, 'verify_status' => 'verified', 'steer_class' => 'analog']);
+    // Only a rejected lap: not on the board, so not in its size either.
+    GameLapRecord::factory()->for(User::factory())->create(['lap_ms' => 60000, 'verify_status' => 'rejected']);
+
+    $this->getJson('/game/leaderboard/monza')->assertOk()->assertJsonPath('total', 1);
+
+    $user = User::factory()->create();
+
+    $this->actingAs($user)->postJson('/game/lap', [
+        'track' => 'monza',
+        'lap_ms' => 90000,
+        'sectors' => [30000, 30000, 30000],
+        'trace' => sprintf('{"v":%d,"start":{},"inputs":"AAA="}', config('game.sim_version')),
+        'sim_version' => (int) config('game.sim_version'),
+    ])
+        ->assertOk()
+        ->assertJsonPath('rank', 2)
+        ->assertJsonPath('total', 2)
+        ->assertJsonPath('top.0.steer_class', 'analog')
+        // The new lap waits for its replay (the job is faked): no class yet.
+        ->assertJsonPath('top.1.user_id', $user->id)
+        ->assertJsonPath('top.1.steer_class', null);
+
+    $this->getJson('/game/leaderboard/monza')->assertJsonPath('total', 2);
+});
+
+it('прегледът за госта брои същите хора като размера на класацията', function () {
+    GameLapRecord::factory()->for(User::factory())->create(['lap_ms' => 88000, 'verify_status' => 'verified']);
+    GameLapRecord::factory()->for(User::factory())->create(['lap_ms' => 91000, 'verify_status' => 'review']);
+    GameLapRecord::factory()->for(User::factory())->create(['lap_ms' => 60000, 'verify_status' => 'rejected']);
+
+    $total = $this->getJson('/game/leaderboard/monza')->assertOk()->json('total');
+
+    $this->postJson('/game/lap/preview', ['track' => 'monza', 'lap_ms' => 90000])
+        ->assertOk()
+        ->assertJson(['rank' => 2, 'ranked_users' => 2]);
+
+    expect($total)->toBe(2);
 });

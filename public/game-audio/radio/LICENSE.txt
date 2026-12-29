@@ -1,0 +1,7 @@
+Гласовете по радиото
+
+Клиповете са генерирани с ElevenLabs (elevenlabs.io), модел eleven_multilingual_v2, с готовите гласове Adam, Charlie
+и Daniel, по фразите на Падок (resources/js/game/radioPhrases.json).
+
+Generated with ElevenLabs: elevenlabs.io. Clips made on its free plan need this credit and may not be used commercially:
+https://elevenlabs.io/docs/help-center/legal/can-i-publish-the-content-i-generate-on-the-platform

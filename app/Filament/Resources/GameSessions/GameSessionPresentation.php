@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Filament\Resources\GameSessions;
 
 use App\Filament\Resources\GamePlayers\Tables\GamePlayersTable;
+use App\Models\GameFailure;
 use App\Models\GameSession;
 use Illuminate\Database\Eloquent\Model;
 
@@ -153,6 +154,27 @@ class GameSessionPresentation
         if (isset($data['error_code'])) {
             $parts[] = 'Код на грешката: '.$data['error_code'];
         }
+        if (isset($data['stage'])) {
+            $parts[] = 'Етап: '.(GameFailure::STAGE_LABELS[$data['stage']] ?? $data['stage']);
+        }
+        if (isset($data['recovery'])) {
+            $parts[] = 'Реакция: '.(GameFailure::RECOVERY_LABELS[$data['recovery']] ?? $data['recovery']);
+        }
+        if (isset($data['detail'])) {
+            $parts[] = 'Подробност: '.$data['detail'];
+        }
+        if (isset($data['orientation'])) {
+            $parts[] = $data['orientation'] === 'portrait' ? 'Вертикално' : 'Хоризонтално';
+        }
+        if (array_key_exists('fullscreen', $data)) {
+            $parts[] = $data['fullscreen'] ? 'На цял екран' : 'Не на цял екран';
+        }
+        if (array_key_exists('visible', $data)) {
+            $parts[] = $data['visible'] ? 'Видима страница' : 'Скрита страница';
+        }
+        if (isset($data['canvas_width'], $data['canvas_height'])) {
+            $parts[] = 'Платно '.$data['canvas_width'].'×'.$data['canvas_height'].' px';
+        }
         if (isset($data['frame_ms']) && $data['frame_ms'] > 0) {
             $parts[] = round(1000 / (float) $data['frame_ms'], 1).' кадъра/сек';
         }
@@ -161,6 +183,9 @@ class GameSessionPresentation
         }
         if (isset($data['quality_tier'])) {
             $parts[] = 'Графика: '.self::qualityTier((string) $data['quality_tier']);
+        }
+        if (! empty($data['cadence_releases'])) {
+            $parts[] = 'Отпусната каденца: '.(int) $data['cadence_releases'].'×';
         }
 
         return $parts;
@@ -184,12 +209,12 @@ class GameSessionPresentation
             'browser' => 'Браузър', 'os' => 'Операционна система',
             'viewport_width' => 'Ширина на екрана (CSS px)', 'viewport_height' => 'Височина на екрана (CSS px)',
             'pixel_ratio' => 'Плътност на екрана', 'sim_version' => 'Версия на симулацията',
+            'render_tier' => 'Ниво на рендериране', 'max_textures' => 'Текстурни слотове на GPU', 'gpu_family' => 'Графичен процесор',
+            'visuals_v2' => 'Графика V2 (флаг)', 'in_app' => 'Вграден браузър',
         ];
         $values = [
             'buttons' => 'Сензорни бутони', 'tilt' => 'Накланяне на телефона', 'keyboard' => 'Клавиатура',
             'auto' => 'Автоматично', 'manual' => 'Ръчно', 'low' => 'Ниско', 'medium' => 'Средно', 'high' => 'Високо', 'ultra' => 'Ултра',
-            'safari' => 'Safari', 'chrome' => 'Chrome', 'firefox' => 'Firefox', 'edge' => 'Edge', 'other' => 'Друг/неизвестен',
-            'ios' => 'iOS', 'android' => 'Android', 'windows' => 'Windows', 'macos' => 'macOS', 'linux' => 'Linux',
         ];
         $rows = [];
 
@@ -198,7 +223,21 @@ class GameSessionPresentation
             if ($value === null || ! is_scalar($value)) {
                 continue;
             }
-            $rows[] = ['label' => $label, 'value' => $values[(string) $value] ?? (string) $value];
+            $rows[] = ['label' => $label, 'value' => match ($key) {
+                // Their values collide with each other and with the graphics names
+                // ('other', 'low'), so each reads its own list from the model.
+                'browser' => GameSession::BROWSER_LABELS[(string) $value] ?? (string) $value,
+                'os' => GameSession::OS_LABELS[(string) $value] ?? (string) $value,
+                'render_tier' => GameSession::RENDER_TIER_LABELS[(string) $value] ?? (string) $value,
+                'gpu_family' => GameFailure::GPU_FAMILY_LABELS[(string) $value] ?? (string) $value,
+                'visuals_v2' => $value ? 'Включена' : 'Изключена',
+                // App\Support\InAppBrowser::detect(), stored by StoreGameSessionRequest.
+                'in_app' => match ((string) $value) {
+                    'instagram' => 'Instagram', 'facebook' => 'Facebook', 'messenger' => 'Messenger',
+                    'telegram' => 'Telegram', 'viber' => 'Viber', 'tiktok' => 'TikTok', default => 'Няма (обикновен браузър)',
+                },
+                default => $values[(string) $value] ?? (string) $value,
+            }];
         }
 
         return $rows;

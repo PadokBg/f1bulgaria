@@ -9,7 +9,9 @@ use App\Services\News\Llm\LlmClient;
 use App\Services\News\Llm\MistralClient;
 use App\Services\Quiz\QuizQuestionGenerator;
 use App\Support\Seo;
+use App\Support\SiteVite;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Foundation\Vite as FoundationVite;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
@@ -27,6 +29,9 @@ class AppServiceProvider extends ServiceProvider
     {
         // Една инстанция на заявка — контролерите я пълнят, app.blade.php я чете.
         $this->app->scoped(Seo::class);
+
+        // @vite and the Vite facade: Laravel's, without the game in the prefetch.
+        $this->app->singleton(FoundationVite::class, SiteVite::class);
 
         // LLM доставчикът за news pipeline-а се избира от конфигурация, за да
         // може смяната (напр. при изчерпан Anthropic бюджет) да е .env промяна.
@@ -97,7 +102,13 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        Vite::prefetch(concurrency: 3);
+        // Every page's chunks, but not those that only the game needs
+        // (SiteVite), are prefetched at low priority when app.js fires
+        // `padok:prefetch`: after `load`, never on /game (the game page warms
+        // exactly what it needs and the waterfall would hold connections its
+        // chunk, car and track need) and never with Data Saver, on 2G or
+        // offline (lobbyPrefetch.js prefetchAllowed).
+        Vite::prefetch(concurrency: 3, event: 'padok:prefetch');
 
         // Без "data" обвивка — ресурсите се подават директно като Inertia props.
         JsonResource::withoutWrapping();

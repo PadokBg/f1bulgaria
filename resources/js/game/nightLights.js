@@ -26,6 +26,9 @@
 
 import * as THREE from 'three';
 
+import { nightFlood } from './nightFlood.js';
+import { TUNNEL_LIGHT } from './tunnelLight.js';
+
 /** uDamp на surface-shader за нощния „sheen" на асфалта под прожекторите. */
 export const NIGHT_SHEEN = 0.25;
 
@@ -59,7 +62,8 @@ const DEFAULTS = Object.freeze({
     // This keeps blue light from swallowing the red paint and dark carbon.
     keyTint: 0xf5f1e8,
     keyTintMix: 0.42,
-    coneOpacity: 0.027,
+    // Under half of before: before a blue black sky the cone read as a wedge of glass, the halo carries the glow.
+    coneOpacity: 0.012,
     /** Визуалният конус е по-тесен от реалния spot: ярката сърцевина. */
     coneHalfAngle: 0.32,
     flashCount: 300,
@@ -68,12 +72,31 @@ const DEFAULTS = Object.freeze({
     flashSize: 26,
 });
 
-/** Външност на трите вида лампи (HDR цветове > 1 — bloom-ът ги вижда). */
+/**
+ * Външност на трите вида лампи (HDR цветове > 1 — bloom-ът ги вижда).
+ * `cone`: the light cone's share of the way from the lamp to the road, 1 when
+ * absent. A floodlight's reaches a third of it (step 7 W6 F5): the full one
+ * stood across the chase view like a pane of glass, and the masts of N1 stand
+ * so far out that half of it was half as long again as with the old ones.
+ */
 const KINDS = Object.freeze({
-    flood: { halo: 4.1, color: [1.48, 1.5, 1.52], penalty: 0, intensity: 1, distance: 1, angle: 1 },
+    flood: { halo: 4.1, cone: 0.33, color: [1.48, 1.5, 1.52], penalty: 0, intensity: 1, distance: 1, angle: 1 },
     pit: { halo: 1.9, color: [1.7, 1.5, 1.18], penalty: 60, intensity: 0.25, distance: 0.45, angle: 1.35 },
     tunnel: { halo: 1.35, color: [1.8, 1.32, 0.82], penalty: 0, intensity: 0.12, distance: 0.22, angle: 1.55 },
 });
+
+/**
+ * With FEATURE_GAME_VISUALS_V2 (options.visualsV2): the tunnel heads are a
+ * neutral LED (O4), TUNNEL_LIGHT's colour at the old halogen's luminance
+ * (1.39). A colour every chase view sees, so it waits for the flag.
+ */
+const KINDS_V2 = Object.freeze({
+    ...KINDS,
+    tunnel: { ...KINDS.tunnel, color: TUNNEL_LIGHT.color.map((c) => c * 1.39) },
+});
+
+/** Most emitter records emitters() writes (U-RIG draws ≤ 18 streaks). */
+const EMITTER_MAX = 32;
 
 // Копия на геометрията на decor.js/mesh.js за резервното разполагане (когато
 // интеграторът не подаде данни за кулите/трибуните). Ако там се променят,
@@ -81,7 +104,8 @@ const KINDS = Object.freeze({
 const TOWER_EVERY_METRES = 120;
 const TOWER_OFFSET = 11;
 const RUNOFF_DROP = 0.035;
-const GRANDSTAND = { depth: 18, height: 12, section: 26, span: 165, gapMain: 7, bank: 0.6 };
+// mesh.js GRANDSTAND (drop = step 7 W1.4's 0.88: the bank's front edge 1.44 m up).
+const GRANDSTAND = { depth: 18, height: 12, section: 26, span: 165, gapMain: 7, bank: 0.88 };
 const PIT = { laneOuter: 10.6, facade: 1.6, height: 8 };
 const TUNNEL_HEIGHT = 4.6;
 
@@ -218,6 +242,7 @@ const FLASH_FRAGMENT = /* glsl */ `
 /**
  * @typedef {object} NightLightsOptions
  * @property {boolean} [lowPower]        Телефон: 2 прожектора, 120 светкавици
+ * @property {boolean} [rescue]          The session starts on the rescue tier: the pools as before nightFlood.js
  * @property {object|null} [quality]     game.quality — приема се по общия
  *     договор на пакетите; тук нищо не зависи от него (lowPower решава всичко)
  * @property {{from: number, to: number, sign: number}|null} [pitRange]
@@ -244,6 +269,7 @@ const FLASH_FRAGMENT = /* glsl */ `
  * @property {() => void} dispose
  * @property {(materials: THREE.Material|THREE.Material[], options?: {intensity?: number, color?: number}) => number} registerEmissives
  * @property {(scale: number) => void} setPixelScale
+ * @property {(out: Float32Array, first?: number) => number} emitters  Floodlight heads as wet-streak sources (8 floats each)
  * @property {THREE.DirectionalLight|null} fillLight
  * @property {THREE.SpotLight[]} spotLights
  * @property {number} headCount
@@ -284,12 +310,16 @@ export function applyNightSheen(surfaces) {
  * @param {THREE.Scene} scene
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {THREE.Object3D|THREE.InstancedMesh|Array<THREE.Matrix4|{x: number, y: number, z: number, row?: number, headHeight?: number}>|null} towers
+ * @param {THREE.Object3D|THREE.InstancedMesh|Array<THREE.Matrix4|{x: number, y: number, z: number, row?: number, light?: {x: number, y: number, z: number}, glowOnly?: boolean}>|null} towers
  *     Кулите от decor.js: групата на buildFloodlightTowers (главите се
  *     разпознават по emissive), InstancedMesh на главите/пилоните или списък
- *     с матрици/основи на пилоните (лъчът се насочва към осевата линия на
- *     най-близкия ред). Липсва → резервно разполагане по същото правило
- *     като decor.js (нужен е options.pitRange за пит/трибуна зоните)
+ *     с матрици на пилоните или лампи (лъчът се насочва към осевата линия на
+ *     най-близкия ред). An {x, y, z} entry is the lamp itself, as decor.js
+ *     hands it over; `light` is where its real light hangs, one pole's length
+ *     lower, when that is not over the lamp; `glowOnly` marks one that has its
+ *     glow and cone but never a real light or a wet streak. Липсва → резервно
+ *     разполагане по същото правило като decor.js (нужен е options.pitRange за
+ *     пит/трибуна зоните)
  * @param {NightLightsOptions} [options]
  * @returns {NightLights}
  */
@@ -302,7 +332,12 @@ export function createNightLights(scene, track, circuit, towers, options = {}) {
 
     const lowPower = options.lowPower === true;
     const look = circuit?.look?.nightLights ?? {};
-    const cfg = { ...DEFAULTS, ...look };
+    const cfg = {
+        ...DEFAULTS,
+        ...look,
+        kinds: options.visualsV2 === true ? KINDS_V2 : KINDS,
+        pool: nightFlood(circuit, options.visualsV2 === true && options.rescue !== true).pool,
+    };
     const coneOpacity = options.coneOpacity ?? look.coneOpacity ?? cfg.coneOpacity;
 
     const heads = [];
@@ -322,6 +357,10 @@ export function createNightLights(scene, track, circuit, towers, options = {}) {
         }
     }
 
+    // The lamps the real lights and the wet streaks may take. The nearest lamps ahead win, so lamps set closer
+    // together would shorten the lit road: a glowOnly lamp is only seen.
+    const lit = heads.filter((head) => !head.glowOnly);
+
     const group = new THREE.Group();
     group.name = 'nightLights';
     group.matrixAutoUpdate = false;
@@ -329,7 +368,7 @@ export function createNightLights(scene, track, circuit, towers, options = {}) {
 
     // Телефон (без bloom): ореолът сам трябва да е сиянието — по-широк и
     // по-плътен; на десктоп bloom-ът го разлива и същото би било пресветено.
-    const halos = buildHalos(heads, lowPower ? 1.15 : 0.9, lowPower ? 1 : 0.65);
+    const halos = buildHalos(heads, lowPower ? 1.3 : 1.5, lowPower ? 0.9 : 0.5);
     const cones = buildCones(heads, coneOpacity, cfg);
     group.add(halos.mesh, cones.mesh);
 
@@ -377,6 +416,8 @@ export function createNightLights(scene, track, circuit, towers, options = {}) {
 
     const emissives = [];
     const progress = { row: 0, valid: false, window: Math.max(4, Math.ceil(80 / track.spacing)) };
+    const emitterHead = new Int32Array(EMITTER_MAX);
+    const emitterScore = new Float64Array(EMITTER_MAX);
     let time = 0;
     let disposed = false;
 
@@ -400,11 +441,11 @@ export function createNightLights(scene, track, circuit, towers, options = {}) {
                 flashes.material.uniforms.uProjection.value = camera.projectionMatrix.elements[5];
             }
         }
-        if (pool.slots.length === 0 || heads.length === 0) {
+        if (pool.slots.length === 0 || lit.length === 0) {
             return;
         }
         const row = resolveRow(track, carPosition, trackIndexHint, progress);
-        assignSpots(pool, heads, row, track, dt, cfg);
+        assignSpots(pool, lit, row, track, dt, cfg);
     }
 
     /**
@@ -441,6 +482,64 @@ export function createNightLights(scene, track, circuit, towers, options = {}) {
             applied++;
         }
         return applied;
+    }
+
+    /**
+     * Wet road streak sources (ultra plan v2 §5.8, U-RIG wetStreaks): the
+     * floodlight heads nearest the car along the track, as 8-float records
+     * {x, y, z, r, g, b, intensity (cd), kind 1}. The tunnel is dry and the
+     * pit lamps face the pit lane, so neither is listed. Allocation-free; the
+     * car row is the one the last update() resolved.
+     *
+     * @param {Float32Array} out
+     * @param {number} [first] First record index to write
+     * @returns {number} Records written
+     */
+    function emitters(out, first = 0) {
+        if (disposed || !night || !out || !progress.valid) {
+            return 0;
+        }
+        const capacity = Math.min(EMITTER_MAX, Math.floor(out.length / 8) - first);
+        const { count, spacing } = track;
+        let filled = 0;
+        for (let h = 0; h < lit.length && capacity > 0; h++) {
+            const head = lit[h];
+            if (head.kind !== 'flood') {
+                continue;
+            }
+            let ahead = head.row - progress.row;
+            ahead -= ahead > count / 2 ? count : ahead < -count / 2 ? -count : 0;
+            const metres = ahead * spacing;
+            if (metres < -3 * cfg.behindMetres || metres > cfg.aheadMetres) {
+                continue;
+            }
+            const score = Math.abs(metres);
+            if (filled === capacity && score >= emitterScore[filled - 1]) {
+                continue;
+            }
+            let at = filled < capacity ? filled : capacity - 1;
+            while (at > 0 && emitterScore[at - 1] > score) {
+                emitterHead[at] = emitterHead[at - 1];
+                emitterScore[at] = emitterScore[at - 1];
+                at--;
+            }
+            emitterHead[at] = h;
+            emitterScore[at] = score;
+            filled += filled < capacity ? 1 : 0;
+        }
+        for (let k = 0; k < filled; k++) {
+            const head = lit[emitterHead[k]];
+            const o = (first + k) * 8;
+            out[o] = head.lamp.x;
+            out[o + 1] = head.position.y;
+            out[o + 2] = head.lamp.z;
+            out[o + 3] = head.color.r;
+            out[o + 4] = head.color.g;
+            out[o + 5] = head.color.b;
+            out[o + 6] = head.intensity;
+            out[o + 7] = 1;
+        }
+        return filled;
     }
 
     /** @param {number} scale DPR × renderScale (Game.#applyRenderScale) */
@@ -494,6 +593,7 @@ export function createNightLights(scene, track, circuit, towers, options = {}) {
         dispose,
         registerEmissives,
         setPixelScale,
+        emitters,
         fillLight: fill,
         spotLights: pool.slots.map((slot) => slot.light),
         headCount: heads.length,
@@ -511,6 +611,9 @@ function inert() {
             return 0;
         },
         setPixelScale() {},
+        emitters() {
+            return 0;
+        },
         fillLight: null,
         spotLights: [],
         headCount: 0,
@@ -522,11 +625,14 @@ function inert() {
 /**
  * @typedef {object} Head
  * @property {'flood'|'pit'|'tunnel'} kind
- * @property {THREE.Vector3} position  Лампата
+ * @property {THREE.Vector3} position  The real light (spot; the height of its wet streak)
+ * @property {THREE.Vector3} lamp      The lamp one sees: the glow and the cone hang here, the wet streak runs towards it
  * @property {THREE.Vector3} target    Точката на асфалта, към която свети
  * @property {THREE.Vector3} dir       Единичен вектор лампа → цел
+ * @property {boolean} [glowOnly]      Glow and cone only (createNightLights `towers`)
  * @property {number} row              Ред по трасето (за подбора „напред")
  * @property {THREE.Color} color       Цвят на прожектора
+ * @property {number[]} tint           Halo and cone colour (KINDS / KINDS_V2)
  * @property {number} intensity        Кандели
  * @property {number} distance
  * @property {number} angle
@@ -550,10 +656,14 @@ function floodlightHeads(track, circuit, towers, pitRange, cfg) {
     const heads = [];
     for (const base of bases) {
         const row = base.row ?? nearestRow(track, base.x, base.z);
-        const position = new THREE.Vector3(base.x, base.y + base.headHeight, base.z);
+        // The real light keeps one pole's length over the lamp, or over the place decor names for it (`light`): its
+        // pools on the road were tuned from there (step 7 W6 F5 and N1 move only what one sees).
+        const over = base.light ?? base;
+        const position = new THREE.Vector3(over.x, over.y + base.headHeight, over.z);
+        const lamp = base.isLamp ? new THREE.Vector3(base.x, base.y, base.z) : position.clone();
         // Целта: осевата линия на реда — басейнът ляга върху трасето.
         const target = new THREE.Vector3(track.xs[row], track.ys[row], track.zs[row]);
-        heads.push(makeHead('flood', position, target, row, cfg));
+        heads.push({ ...makeHead('flood', position, target, row, cfg, lamp), glowOnly: base.glowOnly });
     }
     return heads;
 }
@@ -638,18 +748,21 @@ function tunnelHeads(track, tunnel, cfg) {
  * @param {THREE.Vector3} target
  * @param {number} row
  * @param {typeof DEFAULTS} cfg
+ * @param {THREE.Vector3} [lamp]
  * @returns {Head}
  */
-function makeHead(kind, position, target, row, cfg) {
-    const spec = KINDS[kind];
+function makeHead(kind, position, target, row, cfg, lamp = position) {
+    const spec = (cfg.kinds ?? KINDS)[kind];
     const color = kind === 'flood' ? new THREE.Color(cfg.spotColor) : new THREE.Color(spec.color[0], spec.color[1], spec.color[2]).multiplyScalar(0.36);
     return {
         kind,
         position,
+        lamp,
         target,
-        dir: target.clone().sub(position).normalize(),
+        dir: target.clone().sub(lamp).normalize(),
         row,
         color,
+        tint: spec.color,
         intensity: cfg.spotIntensity * spec.intensity,
         distance: cfg.spotDistance * spec.distance,
         angle: Math.min(Math.PI / 2, cfg.spotAngle * spec.angle),
@@ -660,11 +773,12 @@ function makeHead(kind, position, target, row, cfg) {
 /**
  * Основите на пилоните от каквото decor подаде: група (главите по emissive,
  * иначе най-високата инстанцирана геометрия), InstancedMesh, списък от
- * Matrix4 / {matrix} / {x, y, z, dirX?, dirZ?, row?, headHeight?}.
+ * Matrix4 / {matrix} / {x, y, z, row?, light?, glowOnly?}.
  *
  * @param {*} towers
  * @param {number} headHeight
- * @returns {Array<{x: number, y: number, z: number, headHeight: number, row: number|null}>}
+ * @returns {Array<{x: number, y: number, z: number, headHeight: number, row: number|null, isLamp?: boolean, light?: {x: number, y: number, z: number}, glowOnly?: boolean}>}
+ *          headHeight: the real light over y. isLamp: y is the lamp's own height
  */
 function readTowerBases(towers, headHeight) {
     if (!towers) {
@@ -706,8 +820,11 @@ function readTowerBases(towers, headHeight) {
                 x: entry.x,
                 y: entry.y ?? 0,
                 z: entry.z,
-                headHeight: entry.headHeight ?? headHeight,
+                headHeight,
                 row: Number.isInteger(entry.row) ? entry.row : Number.isInteger(entry.index) ? entry.index : null,
+                isLamp: true,
+                light: entry.light,
+                glowOnly: entry.glowOnly,
             });
         }
     }
@@ -829,14 +946,14 @@ function buildHalos(heads, sizeScale, opacity) {
     for (let i = 0; i < heads.length; i++) {
         const head = heads[i];
         const spec = KINDS[head.kind];
-        matrix.makeTranslation(head.position.x, head.position.y, head.position.z);
+        matrix.makeTranslation(head.lamp);
         mesh.setMatrixAt(i, matrix);
         dirs[i * 3] = head.dir.x;
         dirs[i * 3 + 1] = head.dir.y;
         dirs[i * 3 + 2] = head.dir.z;
-        colors[i * 3] = spec.color[0];
-        colors[i * 3 + 1] = spec.color[1];
-        colors[i * 3 + 2] = spec.color[2];
+        colors[i * 3] = head.tint[0];
+        colors[i * 3 + 1] = head.tint[1];
+        colors[i * 3 + 2] = head.tint[2];
         sizes[i] = spec.halo * sizeScale;
         maxSize = Math.max(maxSize, sizes[i]);
     }
@@ -862,7 +979,8 @@ function buildHalos(heads, sizeScale, opacity) {
 function buildCones(heads, opacity, cfg) {
     const count = Math.max(1, heads.length);
     // Единичен отворен конус с връх в началото и ос -Y; мащабът на инстанса
-    // го разтяга до дължина лампа→цел и радиус по coneHalfAngle.
+    // го разтяга до дължина и радиус по coneHalfAngle: the kind's share (KINDS
+    // `cone`) of the way from the lamp to the road.
     const geometry = new THREE.ConeGeometry(1, 1, 12, 1, true);
     geometry.translate(0, -0.5, 0);
     const colors = new Float32Array(count * 3);
@@ -874,6 +992,9 @@ function buildCones(heads, opacity, cfg) {
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
+        // Additive: one pass sums the same as three's two-pass split, without
+        // the per-pass material.version bump (a program re-selection).
+        forceSinglePass: true,
         fog: false,
     });
     const mesh = new THREE.InstancedMesh(geometry, material, count);
@@ -887,15 +1008,14 @@ function buildCones(heads, opacity, cfg) {
     const tan = Math.tan(cfg.coneHalfAngle);
     for (let i = 0; i < heads.length; i++) {
         const head = heads[i];
-        const spec = KINDS[head.kind];
-        const length = head.position.distanceTo(head.target);
+        const length = head.lamp.distanceTo(head.target) * (KINDS[head.kind].cone ?? 1);
         quaternion.setFromUnitVectors(down, head.dir);
         scale.set(length * tan, length, length * tan);
-        matrix.compose(head.position, quaternion, scale);
+        matrix.compose(head.lamp, quaternion, scale);
         mesh.setMatrixAt(i, matrix);
-        colors[i * 3] = spec.color[0];
-        colors[i * 3 + 1] = spec.color[1];
-        colors[i * 3 + 2] = spec.color[2];
+        colors[i * 3] = head.tint[0];
+        colors[i * 3 + 1] = head.tint[1];
+        colors[i * 3 + 2] = head.tint[2];
     }
     mesh.count = heads.length;
     geometry.setAttribute('aColor', new THREE.InstancedBufferAttribute(colors, 3));
@@ -1034,7 +1154,8 @@ function assignSpots(pool, heads, row, track, dt, cfg) {
             }
         }
         const eased = slot.fade * slot.fade * (3 - 2 * slot.fade);
-        slot.light.intensity = slot.head.intensity * eased;
+        // The pool's share only: head.intensity is also what the wet streaks mirror.
+        slot.light.intensity = slot.head.intensity * eased * (slot.head.kind === 'flood' ? cfg.pool : 1);
     }
 }
 

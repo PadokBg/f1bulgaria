@@ -11,6 +11,9 @@ import { Link, useForm } from '@inertiajs/vue3';
 defineProps({
     canResetPassword: { type: Boolean },
     status: { type: String },
+    // 'game' when the login came from the game's „Вход" (/game/save-lap): the
+    // register link then carries the same signup label as the game's own.
+    registerSource: { type: String, default: null },
 });
 
 const form = useForm({
@@ -71,7 +74,7 @@ const submit = () => {
 
         <p class="mt-8 text-sm text-zinc-500">
             Нямаш акаунт?
-            <Link :href="route('register')" class="font-medium text-red-500 transition hover:text-red-400">Регистрирай се</Link>
+            <Link :href="route('register', registerSource ? { src: registerSource } : {})" class="font-medium text-red-500 transition hover:text-red-400">Регистрирай се</Link>
         </p>
     </AuthLayout>
 </template>

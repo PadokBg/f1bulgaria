@@ -84,6 +84,7 @@ it('бърст по забравена парола не изчерпва thrott
         'email' => 'nov-fen@example.bg',
         'password' => 'password',
         'password_confirmation' => 'password',
+        'age_confirmed' => '1',
     ])->assertRedirect(route('leaderboard', absolute: false));
 
     $this->assertAuthenticated();

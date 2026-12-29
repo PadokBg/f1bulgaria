@@ -1,0 +1,512 @@
+/**
+ * The pack `palm` of the real nature (date, royal, coconut and fan palm, ficus, eucalyptus, rain tree, jacaranda; lawn, shrubs, hedges):
+ * what grows on each of its circuits, how high, on which ground, under which sky.
+ *
+ * Loaded with the nature's own chunk (realNature.js), never by a session that
+ * draws today's wood. Names are kinds, trees and grounds of the pack's
+ * plants.json; colours are linear multipliers or linear albedo; metres.
+ */
+export default {
+    /** Early March, end of summer. */
+    albert_park: {
+        pack: 'palm',
+        trees: [
+            { kind: 'gum', share: 34, height: [16, 25], stand: 80 },
+            { kind: 'ficus-b', share: 28, height: [13, 19], tint: [1.3, 1.22, 1.12], stand: 70 },
+            { kind: 'ficus-a', share: 14, height: [12, 17] },
+            { kind: 'ficus-b', share: 14, height: [8, 13], tint: [0.96, 0.92, 0.92] },
+            { kind: 'date-a', share: 10, height: [9, 13], stand: 60 },
+        ],
+        leaf: [1.12, 1.26, 1.1],
+        light: [0.7, 0.86, 0.6, 0.35],
+        stood: [11.6, 15.4, 18.9],
+        fill: [3, 2],
+        plant: { from: 38, count: 1250, group: [4, 17] },
+        turning: { share: 0.05, strong: 0.01, tints: [[1.25, 1.12, 0.75], [1.4, 1.15, 0.6]], kinds: ['ficus-b'] },
+        low: {
+            density: 0.45,
+            plants: [
+                { name: 'turf', share: 80, tall: 0.3, tone: [0.95, 1.12, 0.64] },
+                { name: 'straw', share: 20, tall: 0.45, tone: [0.72, 0.7, 0.54] },
+            ],
+        },
+        under: {
+            count: [3, 3],
+            plants: [
+                { name: 'turf', share: 70, tall: 0.35, tone: [0.95, 1.12, 0.64] },
+                { name: 'straw', share: 20, tall: 0.45, tone: [0.72, 0.7, 0.54] },
+                { name: 'shrub', share: 10, tall: 1.2, tone: [1.2, 1.1, 0.9] },
+            ],
+            stones: 0,
+            logs: 0,
+        },
+        ground: {
+            open: 'lawn',
+            wood: 'mulch',
+            bank: 'lawn',
+            palette: {
+                green: [0.102, 0.152, 0.042],
+                straw: [0.165, 0.176, 0.062],
+                rust: [0.195, 0.144, 0.065],
+                needles: [0.15, 0.107, 0.058],
+                moss: [0.098, 0.107, 0.04],
+            },
+        },
+        grassTint: 0xc9d8ca,
+        near: { g: [80, 106, 31, 53, 72, 21] },
+        verge: [[0.054, 0.1, 0.025], [0.086, 0.104, 0.036]],
+        terrain: { base: 0x565d33, accent: 0x66663d },
+        full: [0, 3500],
+        clear: [
+            { at: [4812, 320], side: 'right', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+            { at: [0, 500], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [2000, 2500], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [3000, 4000], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [1500, 4616], side: 'right', within: 999, tall: 1.2, why: 'the lake' },
+        ],
+        sheen: 0.2,
+        look: {
+            fog: { density: 0.95, height: 0.4, sunScatter: 0.35 },
+            grade: { sat: 1, warm: [1.01, 1, 1], lift: [0, 0.0015, 0.004], splitHigh: [0, 0, 0], contrast: 1, vignette: 0.16 },
+        },
+        mist: [0.08, 200, 900],
+        keyShift: 0.1,
+        sky: {
+            mood: 'cumulus',
+            cover: 0.42,
+            base: 1300,
+            thick: 1200,
+            drift: 8,
+            haze: 24000,
+            horizon: [0.62, 0.74, 0.9],
+            zenith: [0.09, 0.26, 0.69],
+            streaks: [0.3, 42000, 7000, 2],
+            seedShift: 0.64,
+        },
+    },
+
+    /** Early November, rains. */
+    interlagos: {
+        pack: 'palm',
+        trees: [
+            { kind: 'rain', share: 20, height: [11, 16], tint: [1.0, 1.06, 0.82], stand: 70 },
+            { kind: 'gum', share: 32, height: [18, 26], tint: [0.92, 1.04, 0.94], stand: 80, from: 88 },
+            { kind: 'ficus', share: 26, height: [10, 15], stand: 60 },
+            { kind: 'royal-b', share: 10, height: [9, 14], stand: 40 },
+            { kind: 'jacaranda-b', share: 8, height: [8, 12], from: 60 },
+            { kind: 'ficus-a', share: 4, height: [5, 7], from: 88 },
+        ],
+        leaf: [1.1, 1.2, 1.06],
+        light: [0.7, 0.86, 0.6, 0.35],
+        stood: [10.9, 14.2, 17.4],
+        fill: [4, 1],
+        plant: { from: 44, count: 560, group: [4, 18] },
+        low: {
+            density: 0.8,
+            plants: [
+                { name: 'lush', share: 66, tall: 0.6, tone: [0.7, 0.92, 0.5] },
+                { name: 'turf', share: 25, tall: 0.4, tone: [0.7, 0.9, 0.48] },
+                { name: 'shrub', share: 6, tall: 1.2, tone: [1.4, 1.3, 1] },
+                { name: 'leaves', share: 3, tall: 1.2, tone: [1.1, 1.05, 0.9] },
+            ],
+        },
+        under: {
+            count: [6, 5],
+            plants: [
+                { name: 'lush', share: 45, tall: 0.6, tone: [0.7, 0.92, 0.5] },
+                { name: 'shrub', share: 30, tall: 1.2, tone: [1.4, 1.3, 1] },
+                { name: 'leaves', share: 15, tall: 1.2, tone: [1.1, 1.05, 0.9] },
+                { name: 'turf', share: 10, tall: 0.4, tone: [0.7, 0.9, 0.48] },
+            ],
+            stones: 0,
+            logs: 0,
+        },
+        ground: {
+            verge: 'tropical',
+            open: 'tropical',
+            wood: 'mulch',
+            bank: 'tropical',
+            palette: {
+                green: [0.096, 0.153, 0.036],
+                straw: [0.138, 0.168, 0.052],
+                rust: [0.2, 0.088, 0.04],
+                needles: [0.162, 0.072, 0.037],
+                moss: [0.076, 0.102, 0.027],
+            },
+        },
+        grassTint: 0xc3ded0,
+        near: { g: [80, 106, 31, 53, 72, 21] },
+        verge: [[0.052, 0.106, 0.024], [0.074, 0.108, 0.03]],
+        terrain: { base: 0x4a5b2b, accent: 0x586131 },
+        full: [2000],
+        clear: [
+            { at: [3956, 256], side: 'left', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+            { at: [2000, 2500], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [1456, 3232], side: 'right', within: 999, tall: 1.2, why: 'the lake' },
+        ],
+        sheen: 0.2,
+        look: {
+            backdrop: { type: 'skyline', colour: 0x9b9890, height: 105, distance: 1400, mist: 20, also: [{ type: 'woods', height: 12 }] },
+            fog: { density: 1, height: 0.5, sunScatter: 0.5 },
+            grade: { sat: 1, warm: [0.96, 1, 1.03], lift: [0, 0.002, 0.003], splitHigh: [0.02, 0.01, 0], contrast: 1.02, vignette: 0.16 },
+        },
+        mist: [0.2, 100, 500],
+        keyShift: 0.2,
+        sky: {
+            mood: 'cumulus',
+            cover: 0.72,
+            base: 800,
+            thick: 2400,
+            tall: [0.3, 1],
+            drift: 5,
+            haze: 10000,
+            horizon: [0.7, 0.73, 0.76],
+            zenith: [0.2, 0.36, 0.68],
+            deck: [0.2, 24000, 3000],
+            seedShift: 0.22,
+        },
+    },
+
+    /** End of October, after the rains. */
+    rodriguez: {
+        pack: 'palm',
+        trees: [
+            { kind: 'ficus-b', share: 40, height: [13, 19], tint: [1.32, 1.24, 1], stand: 70 },
+            { kind: 'gum', share: 28, height: [17, 26], stand: 80, from: 88 },
+            { kind: 'ficus-a', share: 16, height: [10, 15] },
+            { kind: 'jacaranda-a', share: 10, height: [8, 12], from: 88 },
+            { kind: 'fan', share: 6, height: [9, 15], stand: 40 },
+        ],
+        leaf: [1.08, 1.18, 1.05],
+        light: [0.7, 0.86, 0.6, 0.35],
+        stood: [12.4, 15.1, 17.7],
+        fill: [3, 2],
+        plant: { from: 44, count: 560, group: [3, 15] },
+        turning: { share: 0.06, strong: 0, tints: [[1.22, 1.1, 0.75]], kinds: ['ficus-b'] },
+        low: {
+            density: 0.6,
+            plants: [
+                { name: 'turf', share: 77, tall: 0.35, tone: [0.92, 1.08, 0.62] },
+                { name: 'straw', share: 20, tall: 0.5, tone: [0.7, 0.67, 0.52] },
+                { name: 'shrub', share: 3, tall: 1.2, tone: [1.4, 1.3, 1] },
+            ],
+        },
+        under: {
+            count: [4, 3],
+            plants: [
+                { name: 'turf', share: 55, tall: 0.4, tone: [0.92, 1.08, 0.62] },
+                { name: 'straw', share: 20, tall: 0.5, tone: [0.7, 0.67, 0.52] },
+                { name: 'shrub', share: 25, tall: 1.2, tone: [1.4, 1.3, 1] },
+            ],
+            stones: 0,
+            logs: 0,
+        },
+        ground: {
+            verge: 'tropical',
+            open: 'tropical',
+            wood: 'mulch',
+            bank: 'tropical',
+            palette: {
+                green: [0.1, 0.148, 0.041],
+                straw: [0.17, 0.174, 0.062],
+                rust: [0.195, 0.133, 0.072],
+                needles: [0.162, 0.112, 0.065],
+                moss: [0.093, 0.107, 0.04],
+            },
+        },
+        grassTint: 0xcbd7c9,
+        near: { g: [80, 106, 31, 53, 72, 21] },
+        verge: [[0.054, 0.1, 0.025], [0.084, 0.104, 0.035]],
+        terrain: { base: 0x545b33, accent: 0x63643d },
+        full: [0, 1500, 2000],
+        clear: [
+            { at: [4160, 728], side: 'right', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+            { at: [0, 500], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [2000, 2500], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [3000, 3500], side: 'both', within: 60, tall: 1.2, why: 'a flash window with 3 of 4' },
+            { at: [1500, 2000], side: 'both', within: 60, tall: 0.6, why: 'the stadium stays as it is' },
+        ],
+        sheen: 0.2,
+        look: {
+            backdrop: { type: 'mountains', colour: 0x66776d, crest: 0x8b8a80, height: 260, distance: 1500, mist: 45, also: [{ type: 'woods', height: 16 }] },
+            fog: { density: 1.2, height: 0.35, sunScatter: 0.45 },
+            grade: { sat: 1, warm: [1, 1, 1], lift: [0, 0.002, 0.004], splitHigh: [0, 0, 0], contrast: 1, vignette: 0.16 },
+        },
+        mist: [0.25, 120, 600],
+        keyShift: 0.1,
+        sky: {
+            mood: 'cumulus',
+            cover: 0.5,
+            base: 1400,
+            thick: 1500,
+            drift: 4,
+            haze: 7500,
+            horizon: [0.74, 0.73, 0.7],
+            zenith: [0.13, 0.3, 0.68],
+            streaks: [0.3, 42000, 7000, 0.6],
+            seedShift: 0.7,
+        },
+    },
+
+    /** Early May. */
+    miami: {
+        pack: 'palm',
+        trees: [
+            { kind: 'royal', share: 34, height: [11, 16], stand: 60 },
+            { kind: 'coco', share: 34, height: [7, 11], stand: 40 },
+            { kind: 'ficus-a', share: 12, height: [7, 11], tint: [0.96, 0.92, 0.92] },
+            { kind: 'fan', share: 12, height: [10, 15], stand: 40 },
+            { kind: 'rain-b', share: 8, height: [8, 11] },
+        ],
+        leaf: [1.25, 1.2, 1.12],
+        light: [0.8, 0.9, 0.7, 0.35],
+        plant: { from: 44, count: 760, group: [4, 13] },
+        clear: [
+            { at: [5196, 232], side: 'right', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+            { at: [0, 500], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [1000, 2000], side: 'both', within: 60, tall: 1.2, why: 'two flash windows that read 6 with more palms' },
+            { at: [3000, 3500], side: 'both', within: 75, tall: 1.2, why: 'full flash window' },
+            { at: [4000, 4500], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+            { at: [5000, 5412], side: 'both', within: 60, tall: 1.2, why: 'full flash window' },
+        ],
+        low: {
+            density: 0.4,
+            plants: [
+                { name: 'turf', share: 66, tall: 0.25, tone: [0.6, 0.78, 0.4] },
+                { name: 'hedge', share: 30, tall: 1.1, tone: [1.1, 1.05, 0.9] },
+                { name: 'shrub', share: 4, tall: 1.2, tone: [1.2, 1.1, 0.9] },
+            ],
+        },
+        ground: {
+            open: 'lawn',
+            wood: 'mulch',
+            bank: 'lawn',
+            palette: {
+                green: [0.1, 0.158, 0.037],
+                straw: [0.142, 0.168, 0.055],
+                rust: [0.181, 0.138, 0.08],
+                needles: [0.156, 0.117, 0.072],
+                moss: [0.089, 0.112, 0.037],
+            },
+        },
+        grassTint: 0xc5d9cb,
+        verge: [[0.05, 0.102, 0.022], [0.066, 0.105, 0.027]],
+        terrain: { base: 0x4f5f30, accent: 0x5c6538 },
+        rows: {
+            palm: { kind: 'royal-b' },
+            hedge: { kind: 'hedge' },
+            shrub: { plants: ['shrub', 'leaves'], pace: 3 },
+            grass: { plants: ['turf'], pace: 2 },
+        },
+        near: null,
+        full: [0, 5000],
+        sheen: 0.2,
+        look: {
+            fog: { density: 0.9, height: 0.3, sunScatter: 0.35 },
+            grade: { sat: 1, warm: [1.0, 1, 0.99], lift: [0, 0.001, 0.003], splitHigh: [0.01, 0.005, 0], contrast: 1.03, vignette: 0.14 },
+        },
+        mist: [0.22, 60, 500],
+        sky: {
+            mood: 'cumulus',
+            cover: 0.6,
+            base: 650,
+            thick: 2200,
+            tall: [0.25, 1],
+            drift: 7,
+            haze: 7500,
+            rise: 2.8,
+            under: 0.7,
+            sun: [1.3, 1.2, 1.05],
+            horizon: [0.66, 0.76, 0.88],
+            zenith: [0.1, 0.3, 0.72],
+            streaks: [0.3, 42000, 7000, 0.6],
+            seedShift: 0.11,
+        },
+    },
+
+    /** Early December, dusk to night. */
+    yas_marina: {
+        pack: 'palm',
+        trees: [
+            { kind: 'date', share: 70, height: [8, 12], stand: 60 },
+            { kind: 'ficus-a', share: 14, height: [5, 8] },
+            { kind: 'rain-b', share: 6, height: [5, 8], tint: [1.05, 1, 0.9] },
+            { kind: 'fan', share: 10, height: [9, 13], stand: 40 },
+        ],
+        plant: { from: 36, count: 620, group: [3, 12] },
+        leaf: [2.0, 1.9, 1.5],
+        low: {
+            density: 0.35,
+            plants: [
+                { name: 'hedge', share: 45, tall: 1.1, tone: [1.1, 1.05, 0.9] },
+                { name: 'turf', share: 40, tall: 0.25, tone: [1.49, 1.56, 0.81] },
+                { name: 'shrub', share: 15, tall: 1, tone: [1.2, 1.1, 0.9] },
+            ],
+        },
+        ground: {
+            open: 'lawn',
+            wood: 'mulch',
+            bank: 'lawn',
+            palette: {
+                green: [0.3, 0.25, 0.155],
+                straw: [0.4, 0.33, 0.21],
+                rust: [0.342, 0.27, 0.168],
+                needles: [0.305, 0.231, 0.138],
+                moss: [0.093, 0.122, 0.04],
+            },
+        },
+        grassTint: 0xc9c9c9,
+        verge: [[0.05, 0.092, 0.024], [0.06, 0.094, 0.029]],
+        terrain: { base: 0x4d5d30, accent: 0x686c47 },
+        rows: {
+            palm: { kind: 'date' },
+            shrub: { plants: ['shrub'], pace: 3 },
+            bed: { plants: ['shrub', 'lush'], pace: 2 },
+            grass: { plants: ['turf'], pace: 2 },
+        },
+        near: null,
+        clear: [
+            { at: [5024, 244], side: 'right', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+            { at: [3580, 504], side: 'right', within: 999, tall: 1.2, why: 'the marina' },
+        ],
+        night: { tint: [2, 2, 2], trees: 0.16 },
+        look: {
+            fog: { density: 1, height: 0.3, sunScatter: 0 },
+            grade: { sat: 1, warm: [0.97, 0.99, 1.05], lift: [0.001, 0.004, 0.007], splitHigh: [0.015, 0.005, 0.01], contrast: 1.02, vignette: 0.22 },
+        },
+    },
+
+    /** Spring, night. */
+    jeddah: {
+        pack: 'palm',
+        trees: [
+            { kind: 'date', share: 80, height: [8, 12], stand: 60 },
+            { kind: 'ficus-a', share: 8, height: [5, 7.5] },
+            { kind: 'fan', share: 12, height: [9, 13], stand: 40 },
+        ],
+        plant: { from: 22, count: 580, group: [3, 11] },
+        leaf: [2.3, 2.1, 1.65],
+        low: {
+            density: 0.25,
+            plants: [
+                { name: 'hedge', share: 60, tall: 1.1, tone: [1.1, 1.05, 0.9] },
+                { name: 'turf', share: 40, tall: 0.25, tone: [1.49, 1.44, 0.87] },
+            ],
+        },
+        ground: {
+            open: 'lawn',
+            wood: 'mulch',
+            bank: 'mulch',
+            cover: 'beds',
+            palette: {
+                green: [0.107, 0.144, 0.045],
+                straw: [0.305, 0.254, 0.162],
+                rust: [0.27, 0.216, 0.138],
+                needles: [0.262, 0.202, 0.127],
+                moss: [0.093, 0.112, 0.04],
+            },
+        },
+        rows: { palm: { kind: 'date' }, bed: { plants: ['shrub', 'lush'], pace: 2 } },
+        near: null,
+        clear: [
+            { at: [5592, 428], side: 'right', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+            { at: [2380, 5560], side: 'right', within: 999, tall: 1.2, why: 'the sea' },
+        ],
+        night: { tint: [1.7, 1.7, 1.7], trees: 0.18 },
+        look: {
+            fog: { density: 1, height: 0.3, sunScatter: 0 },
+            grade: { sat: 1, warm: [0.97, 0.99, 1.06], lift: [0.002, 0.004, 0.007], splitHigh: [0.01, 0, 0.02], contrast: 1.02, vignette: 0.22 },
+        },
+    },
+
+    /** Early October, night. */
+    marina_bay: {
+        pack: 'palm',
+        trees: [
+            { kind: 'rain', share: 42, height: [9, 14], stand: 60 },
+            { kind: 'ficus', share: 28, height: [10, 15], stand: 50 },
+            { kind: 'royal', share: 20, height: [12, 17], stand: 50 },
+            { kind: 'fan-a', share: 10, height: [7, 10], stand: 40 },
+        ],
+        stood: [9.5, 12.3, 15.3],
+        fill: [1, 1],
+        plant: { from: 20, count: 900, group: [2, 14] },
+        leaf: [1.9, 1.85, 1.35],
+        clear: [
+            { at: [4672, 240], side: 'right', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+        ],
+        low: {
+            density: 0.3,
+            plants: [
+                { name: 'shrub', share: 45, tall: 1.2, tone: [1.2, 1.1, 0.9] },
+                { name: 'hedge', share: 35, tall: 1.1, tone: [1.1, 1.05, 0.9] },
+                { name: 'turf', share: 20, tall: 0.25, tone: [1.29, 1.44, 0.71] },
+            ],
+        },
+        ground: {
+            open: 'lawn',
+            wood: 'mulch',
+            bank: 'mulch',
+            cover: 'beds',
+            palette: {
+                green: [0.093, 0.144, 0.037],
+                straw: [0.195, 0.181, 0.068],
+                rust: [0.209, 0.127, 0.072],
+                needles: [0.156, 0.107, 0.061],
+                moss: [0.076, 0.102, 0.03],
+            },
+        },
+        rows: { palm: { kind: 'royal' }, bed: { plants: ['shrub', 'leaves', 'lush'], pace: 2 } },
+        near: null,
+        night: { tint: [1.3, 1.3, 1.35], trees: 0.16 },
+        look: {
+            fog: { density: 1.1, height: 0.3, sunScatter: 0 },
+            grade: { sat: 1, warm: [0.96, 0.99, 1.06], lift: [0.002, 0.004, 0.008], splitHigh: [0.02, 0, 0.02], contrast: 1.02, vignette: 0.22 },
+        },
+    },
+
+    /** Mid November, night. */
+    vegas: {
+        pack: 'palm',
+        trees: [
+            { kind: 'fan-a', share: 34, height: [8, 12], stand: 60 },
+            { kind: 'fan-b', share: 26, height: [13, 19] },
+            { kind: 'date', share: 28, height: [8, 12], stand: 60 },
+            { kind: 'ficus-a', share: 12, height: [5, 7.5] },
+        ],
+        stood: [1.5, 1.9, 2.3],
+        keepHeight: 0,
+        plant: { from: 16, count: 900, group: [3, 10] },
+        leaf: [3.2, 2.7, 1.7],
+        clear: [
+            { at: [5996, 100], side: 'right', within: 85, tall: 1.2, why: 'pit lane, garages, paddock' },
+        ],
+        low: {
+            density: 0.15,
+            plants: [
+                { name: 'hedge', share: 70, tall: 1, tone: [1.1, 1.05, 0.9] },
+                { name: 'shrub', share: 30, tall: 0.8, tone: [1.2, 1.1, 0.9] },
+            ],
+        },
+        ground: {
+            open: 'lawn',
+            wood: 'mulch',
+            bank: 'mulch',
+            cover: 'beds',
+            palette: {
+                green: [0.107, 0.133, 0.045],
+                straw: [0.305, 0.254, 0.168],
+                rust: [0.287, 0.231, 0.156],
+                needles: [0.279, 0.223, 0.15],
+                moss: [0.098, 0.107, 0.042],
+            },
+        },
+        rows: { palm: { kind: 'fan-b' }, bed: { plants: ['shrub', 'straw'], pace: 2.5 } },
+        near: null,
+        night: { tint: [1.6, 1.6, 1.6], trees: 0.18 },
+        look: {
+            fog: { density: 0.9, height: 0.3, sunScatter: 0 },
+            grade: { sat: 1, warm: [0.96, 0.99, 1.06], lift: [0.003, 0.005, 0.01], splitHigh: [0.03, 0, 0.02], contrast: 1.04, vignette: 0.22 },
+        },
+    },
+};

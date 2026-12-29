@@ -240,6 +240,12 @@ const RISE_TABLE_SIZE = 257;
 const MAX_POPS = 16;
 
 /**
+ * Най-далечното бъдеще за `at` на срязване или газ (s) по часовника на
+ * модела: по-далечното е грешка на изпращача, не план.
+ */
+const AT_HORIZON = 0.25;
+
+/**
  * Линейно до 0.7, после меко коляно, асимптотично към 1 — пукот или удар
  * не клипват, а нормалният сигнал не се оцветява.
  *
@@ -396,6 +402,9 @@ export class EngineModel {
         this.cutFrom = -1;
         this.cutUntil = -1;
         this.blipUntil = -1;
+        // Часовникът в първия семпъл на последния блок (−1 преди първия
+        // блок): спрямо него се насрочват закъснелите съобщения.
+        this.blockTime = -1;
         this.popTimes = new Float64Array(MAX_POPS);
         this.popStrengths = new Float64Array(MAX_POPS);
         this.popCount = 0;
@@ -494,13 +503,18 @@ export class EngineModel {
         if (!data || typeof data !== 'object') {
             return;
         }
+        // W4.16: закъсняло срязване или газ не се насрочва в миналото (щеше
+        // да изтече, преди да е започнало), а далечното — най-много
+        // AT_HORIZON напред. Преди първия блок часовник няма: Node насрочва
+        // събитията, преди да рендерира, и `at` остава какъвто е.
+        const at = this.blockTime < 0 ? (data.at ?? 0) : clamp(data.at ?? 0, this.blockTime, this.blockTime + AT_HORIZON);
         switch (data.type) {
             case 'cut':
-                this.cutFrom = data.at ?? 0;
-                this.cutUntil = (data.at ?? 0) + (data.duration ?? 0.035);
+                this.cutFrom = at;
+                this.cutUntil = at + (data.duration ?? 0.035);
                 break;
             case 'blip':
-                this.blipUntil = (data.at ?? 0) + (data.duration ?? 0.09);
+                this.blipUntil = at + (data.duration ?? 0.09);
                 break;
             case 'pops': {
                 const times = Array.isArray(data.times) ? data.times : [];
@@ -1014,6 +1028,7 @@ export class EngineModel {
         this.writeIndex = w;
         this.limiterClock = (this.limiterClock + t.limiterRate * blockSeconds) % 1e6;
         this.sampleIndex += frames;
+        this.blockTime = time;
     }
 
     /**
@@ -1058,6 +1073,11 @@ export class EngineModel {
 if (typeof AudioWorkletProcessor === 'function' && typeof registerProcessor === 'function') {
     /** Колко често worklet-ът докладва натоварването си (секунди аудио). */
     const LOAD_REPORT_SECONDS = 1;
+    /**
+     * The fade-in after 'wake' (s): the model resumes from the waveform it
+     * froze at, and a jump from silence to it would click.
+     */
+    const WAKE_FADE_SECONDS = 0.01;
 
     class PadokEngineProcessor extends AudioWorkletProcessor {
         static get parameterDescriptors() {
@@ -1078,24 +1098,68 @@ if (typeof AudioWorkletProcessor === 'function' && typeof registerProcessor === 
             const processorOptions = options?.processorOptions ?? {};
             this.model = new EngineModel(sampleRate, processorOptions);
             this.alive = true;
+            // W4.16: an unheard rival sleeps ('sleep'): silence for no CPU,
+            // still active, until 'wake' (or 'stop').
+            this.asleep = false;
+            // The output gain since the last 'wake', 0 → 1 over WAKE_FADE_SECONDS.
+            this.fade = 1;
             this.busyMs = 0;
             this.reportSamples = 0;
             this.port.onmessage = (event) => {
-                if (event.data?.type === 'stop') {
+                const type = event.data?.type;
+                if (type === 'stop') {
+                    // Answered from the next process(): see finish().
                     this.alive = false;
-                    return;
+                } else if (type === 'sleep') {
+                    this.asleep = true;
+                } else if (type === 'wake') {
+                    if (this.asleep) {
+                        this.asleep = false;
+                        this.fade = 0;
+                        // Pops the model queued before it slept are stale by now.
+                        this.model.popCount = 0;
+                    }
+                } else {
+                    this.model.message(event.data);
                 }
-                this.model.message(event.data);
             };
         }
 
+        /**
+         * The last call (plan L6): confirm 'stop' to the main thread, close
+         * the port and let process() return false. Returning false is what
+         * turns the processor inactive, and only an inactive processor lets
+         * the browser collect its node and, through it, the AudioContext.
+         * sound.js waits for 'stopped' before it disconnects the node and
+         * closes the context.
+         */
+        finish() {
+            this.port.onmessage = null;
+            this.port.postMessage({ type: 'stopped' });
+            this.port.close();
+        }
+
         process(inputs, outputs, parameters) {
+            if (!this.alive) {
+                this.finish();
+                return false;
+            }
             const output = outputs[0];
             if (!output || output.length === 0) {
-                return this.alive;
+                return true;
+            }
+            const model = this.model;
+            if (this.asleep) {
+                // Silence written, not assumed: no model, no load report. The
+                // model's clock follows the context, so a message that comes
+                // with 'wake' is not clamped to the time it fell asleep.
+                for (const channel of output) {
+                    channel.fill(0);
+                }
+                model.blockTime = currentTime;
+                return true;
             }
             const started = Date.now();
-            const model = this.model;
             model.rpmTarget = parameters.rpm[0];
             model.loadTarget = parameters.load[0];
             model.exhaustGain = parameters.exhaust[0];
@@ -1107,6 +1171,18 @@ if (typeof AudioWorkletProcessor === 'function' && typeof registerProcessor === 
             const left = output[0];
             const right = output[1] ?? output[0];
             model.process(left, right, left.length, currentTime);
+            if (this.fade < 1) {
+                const step = 1 / (WAKE_FADE_SECONDS * sampleRate);
+                let fade = this.fade;
+                for (let i = 0; i < left.length; i++) {
+                    fade = Math.min(1, fade + step);
+                    left[i] *= fade;
+                    if (right !== left) {
+                        right[i] *= fade;
+                    }
+                }
+                this.fade = fade;
+            }
 
             // Date.now() е с милисекундна стъпка, но средното за секунда е
             // достатъчно, за да хване телефон, който не смогва.
@@ -1119,7 +1195,7 @@ if (typeof AudioWorkletProcessor === 'function' && typeof registerProcessor === 
                 this.reportSamples = 0;
             }
 
-            return this.alive;
+            return true;
         }
     }
 

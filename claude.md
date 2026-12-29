@@ -17,7 +17,11 @@
 - Filament 4 за админ панел (v4 конвенции: nested resource директории, `Filament\Schemas`)
 - MySQL 8
 - Pest за тестове
-- Деплой: Hetzner Cloud (Ubuntu 22.04)
+- Деплой: Hetzner Cloud (Ubuntu 26.04), PHP 8.5 от Ubuntu архива (без PPA) — security пачовете са
+  backport-нати, затова `php -v` остава 8.5.4; реалната версия е в `dpkg -l php8.5-fpm`
+  (напр. `8.5.4-0ubuntu1.5`). `/etc/apt/sources.list.d/ubuntu-security-direct.sources` тегли
+  `resolute-security` директно от security.ubuntu.com: Hetzner mirror-ът изостава с часове и на
+  2026-10-21 остави критичен PHP RCE пач (CVE-2026-109618/109619) недостъпен за apt. Не го махай.
 
 ЗАБЕЛЕЖКА: Laravel Reverb / WebSockets са ИЗВЪН MVP. Real-time чат живее във външен Telegram канал засега.
 

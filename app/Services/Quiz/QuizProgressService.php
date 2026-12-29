@@ -218,7 +218,7 @@ class QuizProgressService
             ->map(fn (User $user, int $index) => [
                 'position' => $index + 1,
                 'id' => $user->id,
-                'name' => $user->name,
+                'name' => $user->publicName(),
                 'points' => (int) $user->points,
             ]);
     }

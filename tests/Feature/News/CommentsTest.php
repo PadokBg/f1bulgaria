@@ -117,3 +117,13 @@ it('ограничава честотата на коментиране (throttl
         ->post(route('news.comments.store', $item->slug), ['body' => 'Шестият'])
         ->assertStatus(429);
 });
+
+it('показва автора на коментара съкратено — страницата е публична и индексирана', function () {
+    $item = TeamNewsItem::factory()->approved()->create();
+    $author = User::factory()->create(['name' => 'Иван Петров']);
+    Comment::factory()->create(['team_news_item_id' => $item->id, 'user_id' => $author->id]);
+
+    $this->get(route('news.show', $item->slug))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page->where('comments.0.author', 'Иван П.'));
+});

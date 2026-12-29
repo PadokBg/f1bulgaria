@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Models\Badge;
 use App\Models\Driver;
 use App\Models\Prediction;
 use App\Models\Race;
@@ -14,11 +13,7 @@ function streakSeason(): array
 {
     $season = Season::factory()->create(['is_current' => true]);
 
-    Badge::factory()->create([
-        'slug' => 'streak-3',
-        'name' => BadgeService::DEFINITIONS['streak-3']['name'],
-        'description' => BadgeService::DEFINITIONS['streak-3']['description'],
-    ]);
+    // The „Постоянство" row comes from the sync_badge_definitions migration.
 
     $races = collect([1, 2, 3, 4])->map(fn (int $round) => Race::factory()->create([
         'season_id' => $season->id,

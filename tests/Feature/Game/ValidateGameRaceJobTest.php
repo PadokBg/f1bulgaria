@@ -77,6 +77,21 @@ it('потвърждава истинско състезание чрез пре
         ->and($older->refresh()->ghost_frames)->toBeNull();
 })->skip($withoutNode, 'Node не е наличен в тази среда.');
 
+it('пише класа на управлението на състезанието и от истинския валидатор', function () {
+    $record = fixtureRace($this->fixture);
+
+    (new ValidateGameRaceJob($record->id))->handle(new NodeReplayRunner);
+
+    // make-race-fixture.mjs drives the autopilot: analog bytes (A8.1). On
+    // RACE's mirror 29,029 of today's 33,194 steer bytes are off the ladder.
+    expect($record->refresh()->verify_status)->toBe('verified')
+        ->and($record->steer_class)->toBe('analog');
+})->skip(
+    fn (): bool => trim((string) shell_exec('node --version 2>&1')) === ''
+        || ! str_contains((string) file_get_contents(base_path('scripts/game/validate-race.mjs')), 'steerClass'),
+    'Node is missing, or validate-race.mjs has no steerClass yet (RACE lands it at R0).',
+);
+
 it('отхвърля състезание с подправено по-бързо време', function () {
     $record = fixtureRace($this->fixture, [
         'race_ms' => $this->fixture['race_ms'] - 30000,
@@ -131,4 +146,138 @@ it('отхвърля чакащ job от стари правила без да �
     (new ValidateGameRaceJob($record->id))->handle(new NodeReplayRunner);
 
     expect($record->refresh()->verify_status)->toBe('rejected');
+});
+
+it('отхвърля истинско състезание, заявено на чужд борд', function () {
+    // The fixture is today's race (champion · 3): posting it as a Новак
+    // sprint would put a P6, 3-lap total on the P2 sprint board.
+    $record = fixtureRace($this->fixture, ['level' => 'novak', 'laps' => 1]);
+
+    (new ValidateGameRaceJob($record->id))->handle(new NodeReplayRunner);
+
+    expect($record->refresh()->verify_status)->toBe('rejected')
+        ->and($record->ghost_frames)->toBeNull();
+})->skip($withoutNode, 'Node не е наличен в тази среда.');
+
+it('потвърждава Новак · Спринт от истинския валидатор (фикстурата от R3)', function () {
+    $fixture = json_decode(
+        (string) file_get_contents(base_path('tests/Fixtures/game/race-novak-sprint.json')),
+        true,
+        512,
+        JSON_THROW_ON_ERROR,
+    );
+    $record = fixtureRace($fixture, ['level' => 'novak', 'laps' => 1]);
+
+    (new ValidateGameRaceJob($record->id))->handle(new NodeReplayRunner);
+
+    expect($record->refresh()->verify_status)->toBe('verified')
+        ->and($record->total_ms)->toBe($fixture['total_ms'])
+        ->and($record->position)->toBe($fixture['final_position'])
+        ->and($record->ghost_frames)->not->toBeNull()
+        // Whichever driver REGEN chose, the real validator classifies it.
+        ->and($record->steer_class)->toBeIn(['digital', 'analog']);
+})->skip(
+    fn (): bool => trim((string) shell_exec('node --version 2>&1')) === ''
+        || ! is_file(base_path('tests/Fixtures/game/race-novak-sprint.json')),
+    'Node is missing, or REGEN has not written race-novak-sprint.json yet (R3).',
+);
+
+/**
+ * A NodeReplayRunner that answers with $result and never starts Node.
+ *
+ * @param  array<string, mixed>|null  $result
+ */
+function raceReplayReturning(?array $result): NodeReplayRunner
+{
+    return new class($result) extends NodeReplayRunner
+    {
+        /** @param array<string, mixed>|null $result */
+        public function __construct(private readonly ?array $result) {}
+
+        public function run(string $script, array $payload, int $recordId): ?array
+        {
+            return $this->result;
+        }
+    };
+}
+
+/**
+ * validate-race.mjs's answer for a race it reproduced (C2 shape); the board
+ * keys are left out when $board is null, as the validator before W3 does.
+ *
+ * @param  array{0: string, 1: int}|null  $board
+ * @param  array<string, mixed>  $extra
+ * @return array<string, mixed>
+ */
+function reproducedRaceResult(GameRaceRecord $record, ?array $board, array $extra = []): array
+{
+    return [
+        'status' => 'finished',
+        'raceMs' => $record->race_ms,
+        'penalties' => $record->penalties,
+        'totalMs' => $record->total_ms,
+        'position' => 2,
+        'raceTicks' => 40000,
+        'frames' => 'кадри-'.$record->id,
+        'trailingTicks' => 0,
+        ...($board === null ? [] : ['level' => $board[0], 'laps' => $board[1], 'steerClass' => 'digital']),
+        ...$extra,
+    ];
+}
+
+it('приема борда само когато преиграването е карало същия', function (string $level, int $laps, ?array $replayed, string $status) {
+    $record = GameRaceRecord::factory()->for(User::factory()->create())->board($level, $laps)->create([
+        'track_slug' => 'red_bull_ring',
+        'verify_status' => 'pending',
+    ]);
+
+    (new ValidateGameRaceJob($record->id))->handle(raceReplayReturning(reproducedRaceResult($record, $replayed)));
+
+    expect($record->refresh()->verify_status)->toBe($status);
+})->with([
+    'the same board' => ['novak', 1, ['novak', 1], 'verified'],
+    'no board in the replay = champion · 3 (validator before W3)' => ['champion', 3, null, 'verified'],
+    'a Новак sprint posted as a Шампион race' => ['champion', 3, ['novak', 1], 'rejected'],
+    'the right level, the wrong laps' => ['pilot', 3, ['pilot', 1], 'rejected'],
+    'a sprint posted with no board in the replay' => ['novak', 1, null, 'rejected'],
+]);
+
+it('пази класа на управлението на състезанието, без да го преглежда', function (mixed $steerClass, ?string $stored) {
+    $record = GameRaceRecord::factory()->for(User::factory()->create())->create([
+        'track_slug' => 'red_bull_ring',
+        'verify_status' => 'pending',
+    ]);
+
+    (new ValidateGameRaceJob($record->id))->handle(raceReplayReturning(
+        reproducedRaceResult($record, ['champion', 3], ['steerClass' => $steerClass])
+    ));
+
+    // Races are classified, never reviewed (LB-9): verified whatever the class.
+    expect($record->refresh()->verify_status)->toBe('verified')
+        ->and($record->steer_class)->toBe($stored);
+})->with([
+    'digital' => ['digital', 'digital'],
+    'analog' => ['analog', 'analog'],
+    'unknown' => ['🤖', null],
+]);
+
+it('чисти духовете само в борда на новото състезание', function () {
+    $user = User::factory()->create();
+    // The user's Шампион ghost is faster than anything on the sprint board,
+    // and a slower sprint ghost of their own is about to be replaced.
+    $champion = GameRaceRecord::factory()->for($user)->create([
+        'track_slug' => 'red_bull_ring', 'total_ms' => 250000, 'ghost_frames' => 'шампион', 'race_ticks' => 30000,
+    ]);
+    $oldSprint = GameRaceRecord::factory()->for($user)->board('novak', 1)->create([
+        'track_slug' => 'red_bull_ring', 'race_ms' => 120000, 'penalties' => 0, 'total_ms' => 120000, 'ghost_frames' => 'стар-спринт', 'race_ticks' => 14000,
+    ]);
+    $sprint = GameRaceRecord::factory()->for($user)->board('novak', 1)->create([
+        'track_slug' => 'red_bull_ring', 'race_ms' => 90000, 'penalties' => 0, 'total_ms' => 90000, 'verify_status' => 'pending',
+    ]);
+
+    (new ValidateGameRaceJob($sprint->id))->handle(raceReplayReturning(reproducedRaceResult($sprint, ['novak', 1])));
+
+    expect($sprint->refresh()->ghost_frames)->toBe('кадри-'.$sprint->id)
+        ->and($oldSprint->refresh()->ghost_frames)->toBeNull()
+        ->and($champion->refresh()->ghost_frames)->toBe('шампион');
 });

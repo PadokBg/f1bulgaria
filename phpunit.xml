@@ -55,6 +55,10 @@
         <env name="FEATURE_LIVE_TIMING" value="true"/>
         <env name="FEATURE_THIS_DAY" value="true"/>
         <env name="FEATURE_MCP_OPS" value="true"/>
+        <!-- The cockpit camera defaults to off; a local .env that enables it must not flip GamePageTest. "(false)": PHPUnit would turn a bare "false" into an empty string. -->
+        <env name="FEATURE_GAME_COCKPIT" value="(false)"/>
+        <!-- Same for the ultra-wave rollout flag (visuals v2): off unless a test turns it on. -->
+        <env name="FEATURE_GAME_VISUALS_V2" value="(false)"/>
         <!-- sql-query на MCP сървъра чете през същата in-memory sqlite база. -->
         <env name="OPS_QUERY_CONNECTION" value="sqlite"/>
     </php>

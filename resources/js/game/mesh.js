@@ -17,30 +17,61 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildBackdrop } from './backdrop.js';
-import { buildCircuitDecor, fenceMesh } from './decor.js';
-import { buildingMaterial, makeCrowdTexture } from './facades.js';
+import { circuitDecorPhases, fenceMesh, fixBatchColorTexture, makeFlagMaterial, paintGeometryFlat, separateShadowDepthKinds } from './decor.js';
+import { buildingMaterial, crowdRepeat, makeCrowdTexture, outlineSpan, standHeight } from './facades.js';
+import { BRAND_WORDS, circuitNameBg } from './hoardings.js';
+import { applyPatch } from './materialPatch.js';
+import { nightFlood } from './nightFlood.js';
 import { curvatureRanges, runoffRanges } from './sim.js';
-import { buildTerrain, createTerrainSampler } from './terrain.js';
+import { surfaceLookFor } from './surfaceLooks.js';
+import { KERB_PHONE, surfaceTierFor } from './surfaceShader.js';
+import { NIGHT_GROUND_START, buildTerrain, createTerrainSampler, fadeVergeForNight, nightGroundCurve, nightRoadGain } from './terrain.js';
 import { findKerbRanges } from './track.js';
 import { buildVegetation } from './vegetation.js';
 
 export const COLORS = {
     asphalt: 0x35353b,
-    edgeLine: 0xe8e8ea,
     kerbRed: 0xd42a26,
     kerbWhite: 0xf2f2f2,
     grass: 0x1e3a24,
-    ground: 0x16241a,
-    startLine: 0xf2f2f2,
-    marker: 0xe8e8ea,
-    markerAlt: 0xd42a26,
     sky: 0x9fc4de,
     grandstand: 0x9aa0a8,
+    // A stand's lower walls, a quarter darker: the step between the two stays under the flash meter's tenth.
+    grandstandBase: 0x868c93,
     grandstandRoof: 0x4a5058,
-    building: 0x8d8579,
-    trunk: 0x4a3728,
-    foliage: 0x2f5233,
 };
+
+/**
+ * Linear mean of public/game-textures/grass/diff.jpg, written as sRGB (the
+ * colour contract in README.txt there; ground-textures-selftest pins it).
+ * The textured verge averages to this × circuit.grassTint, and circuits.js
+ * authors terrain.base/accent on that product, so the verge shows the same
+ * product before its maps arrive, or when they miss the 6 s cap.
+ */
+export const GRASS_TEXTURE_MEAN = 0x606c3c;
+
+/**
+ * K3 kerb paint (near-track spec): white ≈ 0.70 linear, red ≈ (0.50, 0.04,
+ * 0.035) linear, as sRGB hex for the canvas (0xdadada, 0xbb3835).
+ */
+export const KERB_PAINT_V3 = Object.freeze({ white: 0xdadada, red: 0xbb3835 });
+
+/**
+ * Tier R's kerb paint (step 7 W3a KRB; LD-5: R gets data pieces only). R
+ * compiles no kerb fade, so a kerb seen along its length at the in-step flip
+ * flashed a field there (Les Combes, desktop rescue chase: 7). On R the red
+ * and the white keep `contrast` of their difference around the paint's grey
+ * (the two colours' mean relative luminance): a luminance step of 0.05 (K3)
+ * to 0.07 (classic) between the blocks, under the meter's 0.1 (WCAG), and no
+ * saturated red. The
+ * scratches, chips, grime and the concrete lip stay. Texture data only
+ * (surfaceShader setTier repaints the canvas): R's shader text and program
+ * counts do not change. Art cost (LD-12, the FYI sheet): on R the kerbs are
+ * grey with faint stripes. P without visuals v2, which compiles no fade
+ * either, is built with this paint on surfaceShader's KERB_PHONE.paint
+ * circuits (KRB-M, Monaco).
+ */
+export const KERB_RESCUE_PAINT = Object.freeze({ contrast: 0.1 });
 
 /**
  * Метричен UV тайл на повърхностите, метри: u = aLateral / TILE, v = aAlong /
@@ -50,11 +81,17 @@ export const COLORS = {
  */
 export const TILE = 4;
 
-/** Височини за extrude на ориентирите, метри. */
-const LANDMARK_HEIGHT = {
-    grandstand: 11.0,
-    building: 7.5,
-};
+/** A house's height before its variation, metres, where the circuit names none (circuits.js buildingHeight). */
+const HOUSE_HEIGHT = 7.5;
+
+/** One storey of the facade's window tile, metres (facades.js FACADE_TILE_METRES). */
+const STOREY = 4;
+
+/** An OSM stand's people are painted on it up to this far from the road, metres; beyond it stand plain rows. */
+const CROWD_REACH = 90;
+
+/** Round a bridge (metres from the crossing) the verges stay whole: the upper road's lies over the lower one there. */
+const BRIDGE_REACH = 60;
 
 /** Ширина на кербовете, метри. */
 const KERB_WIDTH = 1.1;
@@ -80,8 +117,25 @@ const KERB_STEP = KERB_PERIOD / 2;
 /** Дължина на едно червено/бяло блокче на керба, метри (FIA: 0.5–1 m). */
 const KERB_BLOCK = 0.75;
 
-/** Ширина на вътрешната устна на керба (към асфалта), метри. */
-const KERB_LIP = 0.05;
+/**
+ * Ширина на вътрешната устна на керба (към асфалта), метри. 2 cm: exactly the
+ * asphalt strip left outside the 12 cm edge line (surfaceShader EDGE_LINE), so
+ * the lip no longer covers the paint.
+ */
+const KERB_LIP = 0.02;
+
+/**
+ * The kerb's profile constants, for the kerb-profile selftest and anything
+ * that must agree with the geometry: lip, width, peak height, ridge period,
+ * paint block.
+ */
+export const KERB_PROFILE = Object.freeze({
+    lip: KERB_LIP,
+    width: KERB_WIDTH,
+    height: KERB_HEIGHT,
+    period: KERB_PERIOD,
+    block: KERB_BLOCK,
+});
 
 /**
  * Колко навън се простира банкетът (верж) от ръба на трасето, метри. Осем, не
@@ -106,6 +160,16 @@ export const RUNOFF_DROP = 0.035;
 const SKIRT_WIDTH = 5;
 const SKIRT_SLOPE = 0.15;
 
+/**
+ * Street circuits (step 7, W6.1): the walls stand at half + 1.45 (track.js
+ * WALL_STREET), so the flat verge ends 0.6 m behind the wall's foot and a
+ * short steep skirt buries its edge in the terrain; no grass strip runs
+ * outside the walls. The pit side's lowered rows keep the full verge: the pit
+ * lane lies on it. At a harbour too (Monaco): terrain.js digBeds leaves the
+ * land beside the road, so no basin laps against the barrier.
+ */
+const STREET_VERGE = { flat: 2.05, skirt: 2, slope: 0.5 };
+
 /** „Коляното" на вержа — прашната ивица утъпкана трева до асфалта, метри. */
 const SHOULDER_WIDTH = 0.35;
 
@@ -113,14 +177,75 @@ const SHOULDER_WIDTH = 0.35;
 const Y = {
     grass: -0.03,
     // В run-off зоните и пред питовете вержът остава на старото ниво, за да
-    // не покрие чакъла (decor.js, Y −0.10) и питлейна — те лежат ВЪРХУ него.
+    // не покрие чакъла (decor.js, Y −0.08) и питлейна — те лежат ВЪРХУ него.
     grassLow: -0.12,
     asphalt: 0.0,
     kerbLip: 0.005,
     kerbInner: 0.02,
     kerbOuterBottom: -0.1,
-    startLine: 0.014,
 };
+
+/**
+ * Near-track K1–K3 (FEATURE_GAME_VISUALS_V2, never on R): the kerb profile
+ * comes from surfaceLooks (ripple, sawtooth or ramp) and each paint block is
+ * one ridge period, so every red/white joint sits on a crest (v = s / 1.8).
+ * Heights over the road across the kerb (metres from the edge): the inner
+ * ramp stays ≤ 4 cm within the first 0.5 m, the outer edge lies 5 cm up. The
+ * ripple (±2 cm at full share) grows outwards and is gone at the outer edge:
+ * run to the edge it cut the kerb's outline into a saw (step 7 W6). Each ridge
+ * segment (between two crease rows) is a smooth sheet across the top and the
+ * outer wall one of its own: no vertex is shared over a crease or the outer
+ * edge, so the crests and the edge stay crisp. The twisted quads were drawn
+ * flat-shaded first, each split into two differently lit triangles: the kerbs
+ * read as crumpled foil (step 6).
+ */
+export const KERB_V3 = Object.freeze({
+    block: KERB_PERIOD,
+    /** Stations across: x (m from the edge), base height, ripple share, paint u. */
+    stations: Object.freeze([
+        Object.freeze([-KERB_LIP, Y.kerbLip, 0, 0]),
+        Object.freeze([0, Y.kerbInner, 0, 0.06]),
+        Object.freeze([0.4, 0.03, 0.25, 0.06 + 0.94 * (0.4 / KERB_WIDTH)]),
+        Object.freeze([0.75, 0.04, 0.6, 0.06 + 0.94 * (0.75 / KERB_WIDTH)]),
+        Object.freeze([KERB_WIDTH, 0.05, 0, 1]),
+        Object.freeze([KERB_WIDTH, Y.kerbOuterBottom, 0, 1]),
+    ]),
+    ripple: 0.02,
+    /** Ramp profile (street kerbs): no wave, 0.035 at 0.4 m, 0.04 at the edge. */
+    ramp: Object.freeze([0.035, 0.038, 0.04]),
+    /** Sawtooth: drop over 0.2 m after each crest, rise over 0.7 m. */
+    drop: 0.2,
+});
+
+/**
+ * The K1 wave at `s` metres from the kerb start: +1 on a crest (s = k·0.9),
+ * −1 in a trough.
+ *
+ * @param {'ripple'|'sawtooth'|'ramp'} profile
+ * @param {number} s
+ * @returns {number}
+ */
+export function kerbWave(profile, s) {
+    if (profile === 'ramp') {
+        return 0;
+    }
+    const t = fract(s / KERB_PERIOD) * KERB_PERIOD;
+    if (profile === 'sawtooth') {
+        return t < KERB_V3.drop ? 1 - (2 * t) / KERB_V3.drop : -1 + (2 * (t - KERB_V3.drop)) / (KERB_PERIOD - KERB_V3.drop);
+    }
+
+    return 2 * Math.abs((t / KERB_PERIOD) * 2 - 1) - 1;
+}
+
+/**
+ * Sub-row positions within one ridge period (the wave's creases).
+ *
+ * @param {'ripple'|'sawtooth'|'ramp'} profile
+ * @returns {number[]}
+ */
+export function kerbCreases(profile) {
+    return profile === 'ramp' ? [0] : profile === 'sawtooth' ? [0, KERB_V3.drop] : [0, KERB_PERIOD / 2];
+}
 
 /**
  * Височина на банкета при странично отместване `offset` от осевата линия на
@@ -148,6 +273,10 @@ export function vergeHeight(track, i, offset, y0 = 0) {
  * @property {object|null} [quality] game.quality (подава се нататък към пакетите)
  * @property {object|null} [look]   circuit.look (atmosphere пакета); липсва → подразбирания
  * @property {number} [maxAniso]    renderer.capabilities.getMaxAnisotropy()
+ * @property {(name: string, compute: () => object) => object} [kept]  What an earlier build on the same circuit and
+ *   options computed, or compute() (Game.js keptForTrack); absent, everything is computed. Read-only either way
+ * @property {{storeys?: string, fill?: Array}|null} [landmarks]  The track file's landmarks as they came: track.js
+ *   copies the three lists it knows and drops the rest
  */
 
 /**
@@ -158,105 +287,169 @@ export function vergeHeight(track, i, offset, y0 = 0) {
  * @param {TrackMeshOptions} [options]
  * @returns {THREE.Group}
  */
-export function buildTrackMeshes(track, circuit, options = {}) {
+export function buildTrackMeshes(track, circuit, options) {
+    const phases = trackMeshPhases(track, circuit, options);
+    let phase;
+    do {
+        phase = phases.next();
+    } while (!phase.done);
+
+    return phase.value;
+}
+
+/**
+ * buildTrackMeshes in phases (step 7 W5.3): each `yield` names the builder
+ * that follows, and Game.js runs one a task. Same calls, same order.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {import('./circuits.js').CircuitStyle} circuit
+ * @param {TrackMeshOptions} [options]
+ * @returns {Generator<string, THREE.Group>}
+ */
+export function* trackMeshPhases(track, circuit, options = {}) {
     const lowPower = options.lowPower ?? false;
     const look = options.look ?? circuit.look ?? null;
     const night = circuit.atmosphere?.night === true;
+    const surfaceTier = surfaceTierFor({ lowPower, quality: options.quality });
     const shared = {
         lowPower,
         quality: options.quality ?? null,
         look,
         maxAniso: options.maxAniso ?? 1,
+        landmarks: options.landmarks ?? null,
+        // vegetation.js: the photographed wood of the phone and the Low desktop (lightNature.js).
+        nature: options.nature ?? null,
+        // Tier P, never phone R: materials that can link one program do
+        // (W5.1, here and in decor.js). No other tier changes.
+        phone: surfaceTier === 'P',
+        // decor.js: the O4 LED tunnel strip (a chase-visible colour).
+        visualsV2: options.visualsV2 === true,
+        kept: options.kept ?? ((name, compute) => compute()),
     };
+    // Near-track phase 3 geometry (K1-K3 kerbs, G1 verge tangent): only with
+    // FEATURE_GAME_VISUALS_V2 and never when the session starts in rescue.
+    const surfaceLook = surfaceLookFor(track.slug);
+    const phase3 = shared.visualsV2 && surfaceTier !== 'R';
+    const flood = nightFlood(circuit, phase3);
 
     const group = new THREE.Group();
 
+    yield 'ground';
     // Семплерът на терена е ОБЩ за terrain mesh-а, дърветата, сградите и
-    // трибуните — една повърхност. Договорът описва метода ту като heightAt,
-    // ту като height; приемаме и двете, за да не зависим от чуждия избор.
-    const sampler = createTerrainSampler(track, circuit, shared);
-    const terrainHeight =
-        typeof sampler.heightAt === 'function'
-            ? (x, z) => sampler.heightAt(x, z)
-            : (x, z) => sampler.height(x, z);
+    // трибуните — една повърхност.
+    const sampler = shared.kept('ground', () => createTerrainSampler(track, circuit, shared));
 
+    yield 'pit';
     // Декорът ПЪРВИ: питлейнът и чакълът определят къде вержът остава нисък.
-    const decor = buildCircuitDecor(track, circuit, sampler, shared);
+    const decor = yield* circuitDecorPhases(track, circuit, sampler, shared);
     group.add(decor.group);
 
+    yield 'road';
     // Асфалтът и тревата тръгват с процедурен цвят (material.color) и
-    // НЕУТРАЛНИ vertex цветове (1 ± вариация). Когато PBR текстурите се
-    // заредят, Game.js сменя само map/color — вариацията по върховете остава
-    // и чупи повторението на тайла по правите.
+    // НЕУТРАЛНИ vertex цветове. Asphalt carries none: a per-row hash put a
+    // ±3 % diagonal ramp on every 4 m quad, read as bands across the road; the
+    // shader's macro noise already breaks the tiling. The start line is the
+    // shader's band (wet, cloud and shadow aware) — no separate mesh.
     const asphalt = buildAsphalt(track);
-    const verge = buildVerge(track, loweredVergeRows(track, circuit, decor.pitRange));
-    const kerbs = buildKerbs(track, shared);
-    const startLine = buildStartLine(track);
-    group.add(verge, asphalt, kerbs, startLine);
+    // Night: the pre-wave road (flag off, rescue) reads at the v2 road's floodlit level (terrain.js NIGHT_ROAD_GAIN).
+    asphalt.material.color.multiplyScalar(nightRoadGain(circuit, shared));
+    const verge = buildVerge(track, loweredVergeRows(track, circuit, decor.pitRange), vergeReach(track, decor.crossings), phase3 && surfaceLook.mown !== null, circuit.streetWalls === true);
+    // Before the grass maps arrive (or when they miss the 6 s cap) the verge
+    // shows what the textured verge averages to (Game.#loadTrackTextures then
+    // sets color = grassTint under the map).
+    verge.material.color.set(GRASS_TEXTURE_MEAN).multiply(new THREE.Color(circuit.grassTint ?? 0xffffff));
+    // Night: the verge darkens away from the asphalt like the terrain it meets (terrain.js NIGHT_GROUND).
+    const nightCurve = nightGroundCurve(circuit, shared);
+    if (nightCurve !== null) {
+        fadeVergeForNight(verge.geometry, nightCurve, circuit.streetWalls === true ? flood.street : flood.edge, circuit.streetWalls === true ? NIGHT_GROUND_START.street : NIGHT_GROUND_START.verge - 2);
+    }
+    // KRB-M: P without visuals v2 compiles no kerb fade, so on
+    // KERB_PHONE.paint's circuits its kerb is built with R's paint.
+    const kerbLowContrast = lowPower && !shared.visualsV2 && KERB_PHONE.paint.includes(track.slug);
+    const kerbs = buildKerbs(track, shared, phase3 ? surfaceLook.kerb.profile : null, kerbLowContrast);
+    kerbs.material.color.multiplyScalar(flood.kerb);
+    group.add(verge, asphalt, kerbs);
 
     const surfaces = { asphalt: asphalt.material, grass: verge.material, kerb: kerbs.material };
     if (decor.gravelMaterial) {
         surfaces.gravel = decor.gravelMaterial;
     }
+    // Asphalt run-off is a real surface: wet, cloud shadows, macro tone.
+    if (decor.runoffMaterial) {
+        surfaces.runoff = decor.runoffMaterial;
+    }
 
+    yield 'terrain';
     // Теренът (с хоризонта), гората и фонът — собствени модули; тук само се
     // закачат и се събират техните per-frame/dispose куки.
     const terrain = buildTerrain(track, circuit, sampler, shared);
     group.add(terrain.group);
-    registerMaterials(surfaces, terrain.materials);
+    surfaces.terrain = terrain.materials.terrain;
 
-    const vegetation = buildVegetation(track, circuit, sampler, shared);
+    yield 'trees';
+    const vegetation = buildVegetation(track, circuit, sampler, { ...shared, stands: grandstandRings(track, circuit, decor.pitRange) });
     group.add(vegetation.group);
 
+    yield 'backdrop';
     const backdrop = buildBackdrop(track, circuit, shared);
     group.add(backdrop.group);
 
-    // На градска писта стълбчетата са безсмислени (стените са навсякъде), а в
-    // диапазона на питовете се сблъскват с комплекса.
-    if (!circuit.streetWalls) {
-        group.add(buildDistanceMarkers(track, decor.pitRange));
-    }
-
+    yield 'stands';
     // Публиката (facades.js, 512² canvas) е една за OSM трибуните и
-    // процедурните; UV-тата им са в метри/10 (CROWD_METRES_PER_REPEAT).
+    // процедурните; UV-тата им са в метри (crowdRepeat: 0.55 m място, 0.8 m ред).
     let crowdTexture = null;
     const crowd = () => {
         if (crowdTexture === null) {
-            crowdTexture = makeCrowdTexture(circuit.crowdAccent);
+            crowdTexture = makeCrowdTexture(circuit.crowdAccent, circuit.crowdVeil);
             crowdTexture.anisotropy = shared.maxAniso;
         }
         return crowdTexture;
     };
 
-    for (const mesh of buildLandmarks(track, circuit, terrainHeight, look, night, crowd, shared)) {
+    for (const mesh of buildLandmarks(track, circuit, sampler, look, night, crowd, shared)) {
         group.add(mesh);
     }
 
     if (circuit.startGrandstands) {
-        group.add(buildGrandstands(track, circuit, decor.pitRange, terrainHeight, look, crowd));
+        group.add(buildGrandstands(track, circuit, decor.pitRange, sampler.heightAt, look, crowd));
     }
 
     // Маршал с кариран флаг до старт/финала — flagPivot се вее от Game.#frame
     // на летящата (финална) обиколка.
-    const marshal = buildMarshal(track);
+    const marshal = buildMarshal(track, shared.phone);
     group.add(marshal.group);
+
+    // Last, over everything above: no shadow-pass program churn (decor.js).
+    const shadowDepthMaterials = separateShadowDepthKinds(group);
 
     group.userData = {
         geometryVersion: 2,
         surfaces,
         sampler,
-        // Слоят на терена (setTextures/update/dispose) — за подмяната на
-        // PBR текстурите от Game, както при surfaces.grass.
+        // Слоят на терена (mesh, materials, update/dispose): atmosphere.js
+        // reads its material for the phone's sky fill.
         terrain,
+        // The forest (uniforms, places): realNature.js stands its trees where these stand.
+        vegetation,
+        // null, or the promise of a wood that waits for its picture (vegetation.js landed).
+        woodLanded: vegetation.landed,
         pitRange: decor.pitRange,
         floodlights: decor.floodlights,
         crossings: decor.crossings,
         grandstandBounds: decor.grandstandBounds,
         helicopter: decor.helicopter,
         tunnel: decor.tunnel,
+        // Gantry, footbridge and crossover girders (decor.js OverheadFootprint).
+        overheadOccluders: decor.overheadOccluders ?? [],
+        // Unlit grid boxes for the rescue tier (applySurfaceShaders options.rescueGrid).
+        rescueGrid: decor.rescueGrid ?? null,
         setGantryText: decor.setGantryText,
         startLights: decor.startLights,
+        // The start-light columns as U-RIG's wet-streak sources (decor.js).
+        gantryEmitters: decor.gantryEmitters,
         animations: decor.animations,
+        // The same array dispose() walks: trackDressing.js adds the harbour's Water target to it.
+        disposables: decor.disposables,
         marshalPosts: decor.marshalPosts,
         marshalFlag: marshal.flagPivot,
         /**
@@ -268,7 +461,6 @@ export function buildTrackMeshes(track, circuit, options = {}) {
          * @param {number} windTime Общ часовник на вятъра (секунди)
          */
         update(dt, camera, windTime) {
-            terrain.update?.(dt, camera);
             vegetation.update?.(dt, camera, windTime);
             backdrop.update?.(camera);
         },
@@ -280,33 +472,13 @@ export function buildTrackMeshes(track, circuit, options = {}) {
             for (const disposable of decor.disposables ?? []) {
                 disposable.dispose?.();
             }
+            for (const material of shadowDepthMaterials) {
+                material.dispose();
+            }
         },
     };
 
     return group;
-}
-
-/**
- * Материалите на терена влизат в surfaces под своите имена (terrain, ground…)
- * — там ги намират surfaceShader и подмяната на текстурите. Един материал
- * без име се записва като `terrain`.
- *
- * @param {Record<string, THREE.Material>} surfaces
- * @param {THREE.Material|Record<string, THREE.Material>|undefined} materials
- */
-function registerMaterials(surfaces, materials) {
-    if (!materials) {
-        return;
-    }
-    if (materials.isMaterial) {
-        surfaces.terrain = materials;
-        return;
-    }
-    for (const [name, material] of Object.entries(materials)) {
-        if (material?.isMaterial && !(name in surfaces)) {
-            surfaces[name] = material;
-        }
-    }
 }
 
 // ── Платно и банкет ─────────────────────────────────────────────────────
@@ -323,7 +495,7 @@ function buildAsphalt(track) {
         track,
         [(i) => -track.halfWidths[i], (i) => track.halfWidths[i]],
         () => Y.asphalt,
-        { variation: 0.06, surface: true }
+        { variation: 0, surface: true }
     );
 
     const mesh = new THREE.Mesh(geometry, surfaceMaterial(COLORS.asphalt));
@@ -340,20 +512,36 @@ function buildAsphalt(track) {
  *
  * @param {import('./track.js').Track} track
  * @param {[Uint8Array, Uint8Array]} lowered Редове с нисък верж по страна [−, +]
+ * @param {Float32Array} reach vergeReach
+ * @param {boolean} [tangent]
+ * @param {boolean} [street] streetWalls: the short verge (STREET_VERGE) outside the pit rows
  * @returns {THREE.Mesh}
  */
-function buildVerge(track, lowered) {
+function buildVerge(track, lowered, reach, tangent = false, street = false) {
     const half = (i) => track.halfWidths[i];
-    const baseY = (i, offset) => (lowered[offset < 0 ? 0 : 1][i] ? Y.grassLow : Y.grass);
-    const options = { variation: 0.1 };
+    const short = (side, i) => street && !lowered[side][i];
+    // Past the street verge's flat part the skirt falls at STREET_VERGE.slope
+    // (vergeHeight already takes RUNOFF_DROP off).
+    const baseY = (i, offset) => {
+        const side = offset < 0 ? 0 : 1;
+        if (lowered[side][i]) {
+            return Y.grassLow;
+        }
+        return short(side, i) ? Y.grass - (STREET_VERGE.slope - RUNOFF_DROP) * Math.max(0, Math.abs(offset) - half(i) - STREET_VERGE.flat) : Y.grass;
+    };
+    const outer = (side, i) => (short(side, i) ? STREET_VERGE.flat : RUNOFF_WIDTH);
+    const skirt = (side, i) => (short(side, i) ? STREET_VERGE.flat + STREET_VERGE.skirt : RUNOFF_WIDTH + SKIRT_WIDTH);
+    // 0.03, not 0.1: the per-row ramp banded the verge like the asphalt.
+    // tangent: G1 mown stripes read the track direction (aTangent, xz).
+    const options = { variation: 0.03, tangent, reach };
 
     const right = ribbonGeometry(
         track,
         [
             (i) => half(i),
             (i) => half(i) + SHOULDER_WIDTH,
-            (i) => half(i) + RUNOFF_WIDTH,
-            (i) => half(i) + RUNOFF_WIDTH + SKIRT_WIDTH,
+            (i) => half(i) + outer(1, i),
+            (i) => half(i) + skirt(1, i),
         ],
         baseY,
         options
@@ -361,8 +549,8 @@ function buildVerge(track, lowered) {
     const left = ribbonGeometry(
         track,
         [
-            (i) => -(half(i) + RUNOFF_WIDTH + SKIRT_WIDTH),
-            (i) => -(half(i) + RUNOFF_WIDTH),
+            (i) => -(half(i) + skirt(0, i)),
+            (i) => -(half(i) + outer(0, i)),
             (i) => -(half(i) + SHOULDER_WIDTH),
             (i) => -half(i),
         ],
@@ -377,13 +565,63 @@ function buildVerge(track, lowered) {
 
     const mesh = new THREE.Mesh(merged, surfaceMaterial(COLORS.grass));
     mesh.frustumCulled = false;
+    if (tangent) {
+        mesh.material.userData.surfaceTangent = true;
+    }
 
     return mesh;
 }
 
 /**
+ * How far a verge may reach from the centreline: to the first point beside the
+ * row that is as near to another part of the lap, half the way to it where the
+ * two run side by side (step 7 W6.2). Two verges lay on one another there, and
+ * at Monaco's hairpin the upper one on the lower road. Round a bridge of the
+ * lap's own nothing changes.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {Array<{x: number, z: number}>} crossings decor.js: the lap's own bridges
+ * @returns {Float32Array} Metres, [row · 2 + (side > 0)]
+ */
+function vergeReach(track, crossings) {
+    const { xs, zs, nx, nz, count } = track;
+    const reach = new Float32Array(count * 2).fill(Infinity);
+    let stride = 0; // the longest step between two rows
+    for (let i = 0; i < count; i++) {
+        const j = (i + 1) % count;
+        stride = Math.max(stride, Math.hypot(xs[j] - xs[i], zs[j] - zs[i]));
+    }
+    for (let i = 0; i < count; i++) {
+        if (crossings.some(({ x, z }) => Math.hypot(xs[i] - x, zs[i] - z) < BRIDGE_REACH)) {
+            continue;
+        }
+        // The bend's own rows, ten either way, hold nothing back: inside it the verge ends by its radius (ribbonGeometry's
+        // innerLimit), and the barrier, the gravel and the run-off count on that.
+        for (let n = 11; n < count - 10; n++) {
+            const j = (i + n) % count;
+            const dx = xs[j] - xs[i];
+            const dz = zs[j] - zs[i];
+            const apart = dx * dx + dz * dz;
+            if (apart > 3600) {
+                // No row before that one can lie within 50 m.
+                n += Math.max(0, Math.floor((Math.sqrt(apart) - 50.01) / stride) - 1);
+                continue;
+            }
+            // A row 50 m off holds back nothing that ends within 25 m.
+            if (apart < 2500) {
+                const out = dx * nx[i] + dz * nz[i];
+                const side = i * 2 + (out > 0);
+                reach[side] = Math.min(reach[side], apart / Math.abs(out * 2));
+            }
+        }
+    }
+
+    return reach;
+}
+
+/**
  * Редовете, в които вержът остава на старото ниско ниво (Y.grassLow), по
- * страна: run-off зоните (чакълът на decor.js лежи на −0.10 и трябва да е
+ * страна: run-off зоните (чакълът на decor.js лежи на −0.08 и трябва да е
  * НАД тревата) и питлейнът (лентите на пит комплекса). Преходът е 9 cm за
  * един 4 m ред — невидим.
  *
@@ -444,7 +682,8 @@ function surfaceMaterial(color) {
  * @param {import('./track.js').Track} track
  * @param {Array<(i: number) => number>} stations Отмествания по ред, нарастващи
  * @param {(i: number, offset: number) => number} baseY Слой над повърхността
- * @param {{variation?: number, surface?: boolean}} options
+ * @param {{variation?: number, surface?: boolean, tangent?: boolean, reach?: Float32Array}} options
+ *        reach: vergeReach, no station goes past it
  * @returns {THREE.BufferGeometry}
  */
 function ribbonGeometry(track, stations, baseY, options = {}) {
@@ -465,6 +704,7 @@ function ribbonGeometry(track, stations, baseY, options = {}) {
     const indices = new Uint32Array(count * (n - 1) * 6);
 
     const surface = options.surface === true;
+    const tangent = options.tangent === true ? new Float32Array(total * 2) : null;
     const line = surface ? new Float32Array(total) : null;
     const curv = surface ? new Float32Array(total) : null;
     const brake = surface ? new Float32Array(total) : null;
@@ -492,6 +732,9 @@ function ribbonGeometry(track, stations, baseY, options = {}) {
             } else if (k < 0) {
                 offset = Math.max(offset, innerLimit);
             }
+            if (options.reach) {
+                offset = Math.min(options.reach[i * 2 + 1], Math.max(-options.reach[i * 2], offset));
+            }
 
             const v = r * n + st;
             const vi = v * 3;
@@ -506,13 +749,23 @@ function ribbonGeometry(track, stations, baseY, options = {}) {
             // Детерминиран псевдошум по индекс около 1: чупи повторението на
             // текстурата, без Math.random (би мъждукало при презареждане).
             const noise = variation > 0 ? (hashNoise(i * 2 + st) - 0.5) * variation : 0;
-            colors[vi] = 1 + noise;
-            colors[vi + 1] = 1 + noise;
-            colors[vi + 2] = 1 + noise;
+            // Step 7 W6 NEAR: the verge (the ribbon with a variation) has dry and lush stretches of some 70 m, closed at the start line, and is darker by the rail than by the road.
+            const waves = Math.round((count * spacing) / 70);
+            const u = (i / count) * waves;
+            const wave = (n) => hashNoise((n % waves) * 1.7 + (offset < 0 ? 53 : 0));
+            const drift = variation > 0 ? THREE.MathUtils.lerp(wave(Math.floor(u)), wave(Math.floor(u) + 1), THREE.MathUtils.smoothstep(u % 1, 0, 1)) - 0.5 : 0;
+            const out = variation > 0 ? Math.min(1, Math.max(0, Math.abs(offset) - halfWidths[i]) / 8) : 0;
+            colors[vi] = 1 + noise + 0.36 * drift - 0.04 * out;
+            colors[vi + 1] = 1 + noise + 0.14 * drift - 0.14 * out;
+            colors[vi + 2] = 1 + noise - 0.2 * drift - 0.14 * out;
 
             lateral[v] = offset;
             along[v] = s;
             halfWidth[v] = halfWidths[i];
+            if (tangent) {
+                tangent[v * 2] = track.tx[i];
+                tangent[v * 2 + 1] = track.tz[i];
+            }
 
             if (surface) {
                 line[v] = raceOffset[i];
@@ -546,6 +799,9 @@ function ribbonGeometry(track, stations, baseY, options = {}) {
     geometry.setAttribute('aLateral', new THREE.BufferAttribute(lateral, 1));
     geometry.setAttribute('aAlong', new THREE.BufferAttribute(along, 1));
     geometry.setAttribute('aHalfWidth', new THREE.BufferAttribute(halfWidth, 1));
+    if (tangent) {
+        geometry.setAttribute('aTangent', new THREE.BufferAttribute(tangent, 2));
+    }
     if (surface) {
         geometry.setAttribute('aLine', new THREE.BufferAttribute(line, 1));
         geometry.setAttribute('aCurv', new THREE.BufferAttribute(curv, 1));
@@ -619,10 +875,13 @@ function brakeWeights(track) {
  *
  * @param {import('./track.js').Track} track
  * @param {{lowPower: boolean, maxAniso: number}} options
+ * @param {string|null} [profile] The K1 profile (visuals v2), or null for the classic kerb
+ * @param {boolean} [lowContrast] Paint with tier R's paint from the start (KRB-M, makeKerbPaint)
  * @returns {THREE.BatchedMesh|THREE.Mesh}
  */
-function buildKerbs(track, options) {
-    const paint = makeKerbPaint(options);
+function buildKerbs(track, options, profile = null, lowContrast = false) {
+    const paint = makeKerbPaint(options, profile !== null, lowContrast);
+    const block = profile ? KERB_V3.block : KERB_BLOCK;
     const material = new THREE.MeshStandardMaterial({
         map: paint.map,
         roughnessMap: paint.roughnessMap,
@@ -630,10 +889,16 @@ function buildKerbs(track, options) {
         roughness: paint.roughnessMap ? 1 : 0.5,
         metalness: 0.05,
     });
+    // surfaceShader's Nyquist fade: the red + white cycle (metres, as the map's
+    // v = s / (2·block)) and its block average in linear RGB; setRescue
+    // switches tier R's paint (KERB_RESCUE_PAINT, surfaceShader setTier).
+    // With lowContrast the mean stays the full paint's: no fade program reads
+    // it there (P without visuals v2 and R compile none).
+    material.userData.kerbPaint = { cycle: 2 * block, mean: kerbPaintMean(profile !== null), setRescue: paint.setRescue };
 
     const parts = [];
     for (const range of findKerbRanges(track)) {
-        const part = kerbRangeGeometry(track, range);
+        const part = kerbRangeGeometry(track, range, profile);
         if (part) {
             parts.push(part);
         }
@@ -652,13 +917,12 @@ function buildKerbs(track, options) {
         indexCount += part.index.count;
     }
 
-    const batch = new THREE.BatchedMesh(parts.length, vertexCount, indexCount, material);
+    const batch = fixBatchColorTexture(new THREE.BatchedMesh(parts.length, vertexCount, indexCount, material));
     for (const part of parts) {
         batch.addInstance(batch.addGeometry(part));
         part.dispose();
     }
     batch.computeBoundingSphere();
-    batch.castShadow = false;
 
     return batch;
 }
@@ -673,12 +937,15 @@ function buildKerbs(track, options) {
  * @param {{from: number, to: number, side: number}} range
  * @returns {THREE.BufferGeometry|null}
  */
-function kerbRangeGeometry(track, range) {
+export function kerbRangeGeometry(track, range, profile = null) {
     const { spacing } = track;
     const side = range.side;
     const lengthM = (range.to - range.from) * spacing;
     if (lengthM <= 0) {
         return null;
+    }
+    if (profile) {
+        return profiledKerbGeometry(track, range, profile, lengthM);
     }
 
     const steps = Math.ceil(lengthM / KERB_STEP);
@@ -767,6 +1034,111 @@ function kerbRangeGeometry(track, range) {
 }
 
 /**
+ * K1 kerb of one range: sub-rows on the profile's creases (plus the end), the
+ * stations of KERB_V3 across; paint v runs one red + white pair per 2 × 0.9 m,
+ * so the joints fall on the crests. Per segment between two rows, two quad
+ * strips with vertices of their own (KERB_V3's header): the top (stations 0
+ * to the outer crest) and the outer wall; computeVertexNormals then smooths
+ * within a strip only. Vertex order: segment by segment, the top strip's two
+ * rows, then the wall's.
+ *
+ * @param {import('./track.js').Track} track
+ * @param {{from: number, to: number, side: number}} range
+ * @param {'ripple'|'sawtooth'|'ramp'} profile
+ * @param {number} lengthM
+ * @returns {THREE.BufferGeometry}
+ */
+function profiledKerbGeometry(track, range, profile, lengthM) {
+    const { spacing } = track;
+    const side = range.side;
+    const creases = kerbCreases(profile);
+    const rowsS = [];
+    for (let k = 0; k * KERB_PERIOD < lengthM; k++) {
+        for (const c of creases) {
+            const s = k * KERB_PERIOD + c;
+            if (s < lengthM - 1e-3) {
+                rowsS.push(s);
+            }
+        }
+    }
+    rowsS.push(lengthM);
+    const stations = KERB_V3.stations;
+    const n = stations.length;
+    // The grid (row × station): position xyz, u, v, lateral, along, half width.
+    const grid = new Float64Array(rowsS.length * n * 8);
+    const row = { x: 0, y: 0, z: 0, nx: 0, nz: 0, half: 0, bank: 0 };
+    const ramp = KERB_V3.ramp;
+
+    for (let k = 0; k < rowsS.length; k++) {
+        const s = rowsS[k];
+        lerpRow(track, range.from + s / spacing, row);
+        const wave = kerbWave(profile, s) * KERB_V3.ripple;
+        const edge = side * row.half;
+        for (let st = 0; st < n; st++) {
+            const [across, base, share, u] = stations[st];
+            const height = profile === 'ramp' && st >= 2 && st <= 4 ? ramp[st - 2] : base + share * wave;
+            const offset = edge + side * across;
+            grid.set([row.x + row.nx * offset, row.y + height - offset * row.bank, row.z + row.nz * offset, u, s / (2 * KERB_V3.block), offset, (range.from + s / spacing) * spacing, row.half], (k * n + st) * 8);
+        }
+    }
+
+    // Two strips per segment: the top (stations 0 … n − 2) and the outer wall (n − 2 … n − 1).
+    const strips = [[0, n - 2], [n - 2, n - 1]];
+    const segments = rowsS.length - 1;
+    const total = segments * 2 * (n + 1);
+    const positions = new Float32Array(total * 3);
+    const uvs = new Float32Array(total * 2);
+    const lateral = new Float32Array(total);
+    const along = new Float32Array(total);
+    const halfWidth = new Float32Array(total);
+    const indices = new Uint32Array(segments * (n - 1) * 6);
+    let v = 0;
+    let t = 0;
+    for (let k = 0; k < segments; k++) {
+        for (const [from, to] of strips) {
+            const first = v;
+            const width = to - from + 1;
+            for (let r = 0; r < 2; r++) {
+                for (let st = from; st <= to; st++) {
+                    const g = ((k + r) * n + st) * 8;
+                    positions.set([grid[g], grid[g + 1], grid[g + 2]], v * 3);
+                    uvs[v * 2] = grid[g + 3];
+                    uvs[v * 2 + 1] = grid[g + 4];
+                    lateral[v] = grid[g + 5];
+                    along[v] = grid[g + 6];
+                    halfWidth[v] = grid[g + 7];
+                    v++;
+                }
+            }
+            for (let st = 0; st + 1 < width; st++) {
+                const a = first + st;
+                const b = a + 1;
+                const c = a + width;
+                const d = c + 1;
+                if (side > 0) {
+                    indices[t++] = a; indices[t++] = b; indices[t++] = c;
+                    indices[t++] = b; indices[t++] = d; indices[t++] = c;
+                } else {
+                    indices[t++] = a; indices[t++] = c; indices[t++] = b;
+                    indices[t++] = b; indices[t++] = c; indices[t++] = d;
+                }
+            }
+        }
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geometry.setAttribute('aLateral', new THREE.BufferAttribute(lateral, 1));
+    geometry.setAttribute('aAlong', new THREE.BufferAttribute(along, 1));
+    geometry.setAttribute('aHalfWidth', new THREE.BufferAttribute(halfWidth, 1));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    geometry.computeVertexNormals();
+
+    return geometry;
+}
+
+/**
  * Линейна интерполация на реда на дробна позиция `rowF` (в редове, може да
  * надхвърля count — wrap по модул), както heightAt/bankAt в track.js.
  *
@@ -800,14 +1172,21 @@ function lerpRow(track, rowF, out) {
  * (0 = устна към асфалта, 1 = външен ръб). Драскотини и начупени ръбове по
  * границите на блокчетата, сива бетонна устна, потъмняване към асфалта.
  * Десктоп: и roughness карта (боя 0.45, драскотини 0.7). Детерминирана
- * (hashNoise) — еднаква при всяко зареждане.
+ * (hashNoise) — еднаква при всяко зареждане. setRescue(on) пребоядисва
+ * цветната карта с боята на tier R (KERB_RESCUE_PAINT) и обратно: същите
+ * драскотини, само други червено и бяло; roughness картата не се променя.
+ * lowContrast (KRB-M): the paint is tier R's from the start, so both ways of
+ * setRescue draw the same colours.
  *
  * @param {{lowPower: boolean, maxAniso: number}} options
- * @returns {{map: THREE.CanvasTexture, roughnessMap: THREE.CanvasTexture|null}}
+ * @param {boolean} [v3] The K3 paint (KERB_PAINT_V3) instead of the classic one
+ * @param {boolean} [lowContrast] Tier R's paint (kerbRescuePaint) as the paint itself
+ * @returns {{map: THREE.CanvasTexture, roughnessMap: THREE.CanvasTexture|null, setRescue: (on: boolean) => void}}
  */
-function makeKerbPaint(options) {
-    const w = 64;
-    const h = 256;
+export function makeKerbPaint(options, v3 = false, lowContrast = false) {
+    // K3 on desktop: 128 × 512 (the cross-track 17 mm/texel was the weak axis).
+    const w = v3 && !options.lowPower ? 128 : 64;
+    const h = v3 && !options.lowPower ? 512 : 256;
     const half = h / 2;
 
     const color = document.createElement('canvas');
@@ -822,56 +1201,81 @@ function makeKerbPaint(options) {
         rough.height = h;
     }
 
-    cc.fillStyle = cssColor(COLORS.kerbRed);
-    cc.fillRect(0, 0, w, half);
-    cc.fillStyle = cssColor(COLORS.kerbWhite);
-    cc.fillRect(0, half, w, half);
+    // Both maps at build; tier R's repaint (setRescue) passes no roughness
+    // context and redraws the colour map alone: the opaque blocks cover what
+    // was there, and the same wear goes over them.
+    const paint = (red, white, roughCtx) => {
+        cc.fillStyle = cssColor(red);
+        cc.fillRect(0, 0, w, half);
+        cc.fillStyle = cssColor(white);
+        cc.fillRect(0, half, w, half);
 
-    if (rc) {
-        rc.fillStyle = 'rgb(115,115,115)'; // roughness 0.45 (зелен канал)
-        rc.fillRect(0, 0, w, h);
-    }
-
-    // Драскотини: къси тъмни щрихи, гъсти около границите на блокчетата
-    // (v = 0, половина, край — където гумите удрят ръба на боята).
-    for (let n = 0; n < 90; n++) {
-        const nearEdge = hashNoise(n * 3.1) < 0.7;
-        const anchor = [0, half, h][Math.floor(hashNoise(n * 5.7) * 3)];
-        const y = nearEdge
-            ? anchor + (hashNoise(n * 7.3) - 0.5) * 18
-            : hashNoise(n * 7.3) * h;
-        const x = hashNoise(n * 2.9) * w;
-        const len = 3 + hashNoise(n * 11.3) * 14;
-        const thick = 1 + hashNoise(n * 13.1) * 1.5;
-
-        cc.fillStyle = `rgba(30,28,26,${(0.18 + hashNoise(n * 17.9) * 0.3).toFixed(2)})`;
-        cc.fillRect(x, y, len, thick);
-        if (rc) {
-            rc.fillStyle = 'rgb(178,178,178)'; // 0.7 — драскотината е матова
-            rc.fillRect(x, y, len, thick);
+        if (roughCtx) {
+            roughCtx.fillStyle = v3 ? 'rgb(128,128,128)' : 'rgb(115,115,115)'; // roughness 0.5 (K3) / 0.45 (зелен канал)
+            roughCtx.fillRect(0, 0, w, h);
         }
-    }
+        if (v3) {
+            // K3 chips: tyres take the paint off the crests, i.e. at the block
+            // joints (v 0, ½, 1); grey concrete shows through, rougher.
+            for (let n = 0; n < 160; n++) {
+                const anchor = [0, half, h][Math.floor(hashNoise(n * 3.7 + 1) * 3)];
+                const y = anchor + (hashNoise(n * 5.3 + 2) - 0.5) * h * 0.05;
+                const x = w * (0.08 + 0.9 * hashNoise(n * 7.9 + 3));
+                const size = 1 + hashNoise(n * 9.1 + 4) * 3;
+                cc.fillStyle = `rgba(143,141,136,${(0.5 + hashNoise(n * 11.3) * 0.4).toFixed(2)})`;
+                cc.fillRect(x, y, size * 2, size);
+                if (roughCtx) {
+                    roughCtx.fillStyle = 'rgb(191,191,191)';
+                    roughCtx.fillRect(x, y, size * 2, size);
+                }
+            }
+        }
 
-    // Пръски и прах — фина зърнистост, за да не е плоска боя.
-    for (let n = 0; n < 500; n++) {
-        cc.fillStyle = `rgba(20,20,22,${(0.05 + hashNoise(n * 1.7 + 3) * 0.1).toFixed(2)})`;
-        cc.fillRect(hashNoise(n * 2.3 + 1) * w, hashNoise(n * 4.1 + 2) * h, 1.5, 1.5);
-    }
+        // Драскотини: къси тъмни щрихи, гъсти около границите на блокчетата
+        // (v = 0, половина, край — където гумите удрят ръба на боята).
+        for (let n = 0; n < 90; n++) {
+            const nearEdge = hashNoise(n * 3.1) < 0.7;
+            const anchor = [0, half, h][Math.floor(hashNoise(n * 5.7) * 3)];
+            const y = nearEdge
+                ? anchor + (hashNoise(n * 7.3) - 0.5) * 18
+                : hashNoise(n * 7.3) * h;
+            const x = hashNoise(n * 2.9) * w;
+            const len = 3 + hashNoise(n * 11.3) * 14;
+            const thick = 1 + hashNoise(n * 13.1) * 1.5;
 
-    // Гумата потъмнява устната и първите сантиметри към асфалта.
-    const grime = cc.createLinearGradient(0, 0, w * 0.25, 0);
-    grime.addColorStop(0, 'rgba(40,38,36,0.55)');
-    grime.addColorStop(1, 'rgba(40,38,36,0)');
-    cc.fillStyle = grime;
-    cc.fillRect(0, 0, w * 0.25, h);
+            cc.fillStyle = `rgba(30,28,26,${(0.18 + hashNoise(n * 17.9) * 0.3).toFixed(2)})`;
+            cc.fillRect(x, y, len, thick);
+            if (roughCtx) {
+                roughCtx.fillStyle = 'rgb(178,178,178)'; // 0.7 — драскотината е матова
+                roughCtx.fillRect(x, y, len, thick);
+            }
+        }
 
-    // Бетонната устна (u < 0.06).
-    cc.fillStyle = '#8f8d88';
-    cc.fillRect(0, 0, Math.round(w * 0.06), h);
-    if (rc) {
-        rc.fillStyle = 'rgb(210,210,210)';
-        rc.fillRect(0, 0, Math.round(w * 0.06), h);
-    }
+        // Пръски и прах — фина зърнистост, за да не е плоска боя.
+        for (let n = 0; n < 500; n++) {
+            cc.fillStyle = `rgba(20,20,22,${(0.05 + hashNoise(n * 1.7 + 3) * 0.1).toFixed(2)})`;
+            cc.fillRect(hashNoise(n * 2.3 + 1) * w, hashNoise(n * 4.1 + 2) * h, 1.5, 1.5);
+        }
+
+        // Гумата потъмнява устната и първите сантиметри към асфалта.
+        const grime = cc.createLinearGradient(0, 0, w * 0.25, 0);
+        grime.addColorStop(0, 'rgba(40,38,36,0.55)');
+        grime.addColorStop(1, 'rgba(40,38,36,0)');
+        cc.fillStyle = grime;
+        cc.fillRect(0, 0, w * 0.25, h);
+
+        // Бетонната устна (u < 0.06).
+        cc.fillStyle = '#8f8d88';
+        cc.fillRect(0, 0, Math.round(w * 0.06), h);
+        if (roughCtx) {
+            roughCtx.fillStyle = 'rgb(210,210,210)';
+            roughCtx.fillRect(0, 0, Math.round(w * 0.06), h);
+        }
+    };
+    const [red, white] = lowContrast
+        ? kerbRescuePaint(v3)
+        : [v3 ? KERB_PAINT_V3.red : COLORS.kerbRed, v3 ? KERB_PAINT_V3.white : COLORS.kerbWhite];
+    paint(red, white, rc);
 
     const map = new THREE.CanvasTexture(color);
     map.colorSpace = THREE.SRGBColorSpace;
@@ -887,54 +1291,53 @@ function makeKerbPaint(options) {
         roughnessMap.anisotropy = options.maxAniso;
     }
 
-    return { map, roughnessMap };
+    // Tier R's paint (KERB_RESCUE_PAINT): repainted only on a change, then
+    // uploaded once (a texture upload, no program).
+    let rescue = false;
+    const setRescue = (on) => {
+        if ((on === true) === rescue) {
+            return;
+        }
+        rescue = on === true;
+        const [paintRed, paintWhite] = rescue ? kerbRescuePaint(v3) : [red, white];
+        paint(paintRed, paintWhite, null);
+        map.needsUpdate = true;
+    };
+
+    return { map, roughnessMap, setRescue };
 }
 
-// ── Стартова линия ──────────────────────────────────────────────────────
+/**
+ * Tier R's red and white (KERB_RESCUE_PAINT): each keeps `contrast` of its
+ * distance from the paint's grey, the mean of the two colours' relative
+ * luminance, in linear RGB; as sRGB hex for the canvas.
+ *
+ * @param {boolean} [v3] The K3 paint (KERB_PAINT_V3) instead of the classic one
+ * @returns {[number, number]} [red, white]
+ */
+export function kerbRescuePaint(v3 = false) {
+    const red = new THREE.Color(v3 ? KERB_PAINT_V3.red : COLORS.kerbRed);
+    const white = new THREE.Color(v3 ? KERB_PAINT_V3.white : COLORS.kerbWhite);
+    const luminance = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    const grey = (luminance(red) + luminance(white)) / 2;
+    const k = KERB_RESCUE_PAINT.contrast;
+    const toward = (c) => new THREE.Color(grey + k * (c.r - grey), grey + k * (c.g - grey), grey + k * (c.b - grey)).getHex();
+
+    return [toward(red), toward(white)];
+}
 
 /**
- * Стартово-финалната линия: шахматна лента ±0.6 m напречно на трасето, ОСВЕТЕН
- * материал (roughness 0.45 — боя), за да реагира на слънце, сянка и мъгла;
- * unlit-ът светеше плоско бяло под колата и нощем.
+ * Block average of the kerb paint in linear RGB: half red, half white, a few
+ * per cent under the flat colours for the scratches and grime in the canvas.
  *
- * @param {import('./track.js').Track} track
- * @returns {THREE.Mesh}
+ * @returns {[number, number, number]}
  */
-function buildStartLine(track) {
-    const { xs, ys, zs, nx, nz, tx, tz, bankSlope } = track;
-    const half = track.halfWidths[0];
-    const depth = 0.6;
-    const cells = Math.max(2, Math.round((2 * half) / depth));
-    const uMax = cells / 16; // картата е 16 клетки широка
+function kerbPaintMean(v3 = false) {
+    const red = new THREE.Color(v3 ? KERB_PAINT_V3.red : COLORS.kerbRed);
+    const white = new THREE.Color(v3 ? KERB_PAINT_V3.white : COLORS.kerbWhite);
+    const dirt = 0.95;
 
-    const positions = [];
-    const uvs = [];
-
-    for (const [along, side, u, v] of [
-        [-depth, -half, 0, 0],
-        [-depth, half, uMax, 0],
-        [depth, -half, 0, 1],
-        [depth, half, uMax, 1],
-    ]) {
-        positions.push(
-            xs[0] + nx[0] * side + tx[0] * along,
-            ys[0] + Y.startLine - side * bankSlope[0],
-            zs[0] + nz[0] * side + tz[0] * along
-        );
-        uvs.push(u, v);
-    }
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geometry.setIndex([0, 1, 2, 1, 3, 2]);
-    geometry.computeVertexNormals();
-    geometry.computeBoundingSphere();
-
-    return new THREE.Mesh(
-        geometry,
-        new THREE.MeshStandardMaterial({ map: makeCheckeredTexture(16, 2), metalness: 0, roughness: 0.45 })
-    );
+    return [((red.r + white.r) / 2) * dirt, ((red.g + white.g) / 2) * dirt, ((red.b + white.b) / 2) * dirt];
 }
 
 // ── Ориентири (OSM) ─────────────────────────────────────────────────────
@@ -949,89 +1352,116 @@ function buildStartLine(track) {
  *
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
- * @param {(x: number, z: number) => number} terrainHeight
+ * @param {import('./terrain.js').TerrainSampler} sampler
  * @param {object|null} look
  * @param {boolean} night
  * @param {() => THREE.CanvasTexture} crowd Споделената текстура на публиката
- * @param {{lowPower: boolean, maxAniso: number}} options
+ * @param {{lowPower: boolean, maxAniso: number, phone: boolean, landmarks: {storeys?: string}|null}} options
  * @returns {THREE.Object3D[]}
  */
-function buildLandmarks(track, circuit, terrainHeight, look, night, crowd, options) {
-    const landmarks = track.landmarks;
-
-    if (!landmarks) {
-        return [];
-    }
-
-    const out = [];
-
-    const grandstands = buildOsmGrandstands(track, landmarks.grandstands ?? [], terrainHeight, crowd);
-    if (grandstands) {
-        out.push(grandstands);
-    }
+function buildLandmarks(track, circuit, sampler, look, night, crowd, options) {
+    const { grandstands = [], buildings = [] } = track.landmarks ?? {};
 
     // Изхвърляме сградите, които попадат върху/до трасето — в град като Монако
-    // OSM има footprint-и точно на пистата (бежевите блокове през асфалта).
+    // OSM има footprint-и точно на пистата (бежевите блокове през асфалта) —
+    // и трибуните: колата минаваше през две от тях (Шанхай, Яс Марина).
+    const clear = (ring) => !overlapsTrack(track, ring, track.width / 2 + 3);
+    const stands = buildOsmGrandstands(track, grandstands, clear, sampler, crowd);
     // Височината е част от идентичността: жилищните блокове на Монако правят
     // каньона, а паддок постройките на Силвърстоун са ниски.
-    const buildings = buildFacades(
-        track,
-        (landmarks.buildings ?? []).filter((ring) => !overlapsTrack(track, ring, track.width / 2 + 3)),
-        circuit.buildingHeight ?? LANDMARK_HEIGHT.building,
-        terrainHeight,
-        circuit,
-        look,
-        night,
-        options
-    );
-    if (buildings) {
-        out.push(buildings);
+    const houses = buildFacades(track, buildings.filter(clear), circuit.buildingHeight ?? HOUSE_HEIGHT, sampler, circuit, look, night, options);
+    const paintedCrowd = stands?.material[1];
+    if (options.phone && paintedCrowd && houses[0]) {
+        // Tier P: the buildings' program. The banks are too steep for its roof colour (facades.js vRoof is 0 on them).
+        applyPatch(paintedCrowd, houses[0].material.userData.patches[0]);
+        // With lit windows as well: the people's own emissive colour stays black.
+        paintedCrowd.emissiveMap = houses[0].material.emissiveMap;
     }
 
-    return out;
+    return stands ? [stands, ...houses] : houses;
 }
 
 /**
  * OSM сградите: слети в един mesh с материала от facades.js — фасадна плочка
- * върху метричните UV на ExtrudeGeometry, плосък покрив по нормалата, нощем
+ * върху метричните UV на ExtrudeGeometry, покрив по нормалата, нощем
  * разпръснати светещи прозорци според circuit.look.facade.
+ *
+ * Step 7 W6 B2. A house is so many whole storeys high as the map says
+ * (landmarks.storeys), else by its footprint: half as high as it is wide among
+ * the low houses of most circuits, as high as wide on the Strip, up to the
+ * circuit's own height and a quarter. It goes down to the lowest land round
+ * it, and its windows hang from the roof, so that cuts no row of them.
+ * Long low blocks by the road wear the band of glass, in a mesh of their own, and so does every house within 26 m of the
+ * centreline: single windows on a pale wall beat past the chase camera there 5 to 11 times a second.
  *
  * @param {import('./track.js').Track} track
  * @param {Array<Array<[number, number]>>} rings
  * @param {number} baseHeight
- * @param {(x: number, z: number) => number} terrainHeight
+ * @param {import('./terrain.js').TerrainSampler} sampler
  * @param {import('./circuits.js').CircuitStyle} circuit
  * @param {object|null} look
  * @param {boolean} night
- * @param {{lowPower: boolean, maxAniso: number}} options
- * @returns {THREE.Mesh|null}
+ * @param {{lowPower: boolean, maxAniso: number, landmarks: {storeys?: string}|null}} options
+ * @returns {THREE.Mesh[]}
  */
-function buildFacades(track, rings, baseHeight, terrainHeight, circuit, look, night, options) {
-    const geometries = [];
+function buildFacades(track, rings, baseHeight, sampler, circuit, look, night, options) {
+    return [false, true].flatMap((glass) => {
+        const parts = [];
+        const tops = [];
+        const own = rings.filter((ring, r) => {
+            const [length, depth] = outlineSpan(ring);
+            const area = length * depth;
+            if (glass !== (circuit.streetWalls !== true && (overlapsTrack(track, ring, 26) || (length > 90 && depth < 50 && overlapsTrack(track, ring, 50))))) {
+                return false;
+            }
+            const [cx, cz] = ringCentroid(ring);
+            const ground = sampler.heightAt(cx, cz) - 0.4;
+            // The height before W6. Its seed is the house's place in the file, and the file keeps every old house there.
+            const roll = 0.75 + hashNoise(r * 7 + 1) * 0.6;
+            const before = baseHeight * roll;
+            // The map's storeys, 0 where it knows none. Below 0 (+ 13) the house stands beside a window whose flash
+            // reading has no room left: it may not grow, and in a city's street an unknown one keeps its roof (not a hut).
+            const code = (options.landmarks?.storeys?.charCodeAt(r) || 48) - 48;
+            const most = code < 0 ? before : Infinity;
+            const byFootprint = code < 0 && circuit.streetWalls && area > 40 ? Infinity : Math.max(1, Math.round((roll * Math.min(baseHeight * 1.25, Math.sqrt((area * baseHeight) / 30))) / STOREY));
+            const rise = Math.min(most, STOREY * ((code < 0 ? code + 13 : code) || byFootprint));
+            const eaves = ground + rise;
+            const walls = prism(ring, lowestLand(sampler, ring, ground), eaves);
+            // The tile's top edge at the eaves and whole rows down to the ground: a height that may not change stretches them.
+            const { position, uv } = walls.attributes;
+            for (let v = 0; v < uv.count; v++) {
+                uv.setY(v, ((position.getY(v) - eaves) * Math.max(1, Math.round(rise / STOREY)) * STOREY) / rise);
+            }
+            parts.push(walls);
 
-    for (let r = 0; r < rings.length; r++) {
-        // Лека вариация, за да не е равен блок от еднакви кутии.
-        const height = baseHeight * (0.75 + hashNoise(r * 7 + 1) * 0.6);
-        const geometry = extrudeRing(rings[r], height, terrainHeight);
-        if (geometry) {
-            geometries.push(geometry);
+            // Where the circuit names a roof colour, a small plain outline carries a tent roof, too shallow for the material
+            // to paint its sides as walls (facades.js vRoof).
+            const peak = [cx, eaves + depth / 4, cz];
+            const tent = look?.facade?.roof && area < 500 && ring.length < 6 && peak[1] < ground + most;
+            if (tent) {
+                const roof = new QuadBuilder();
+                ring.forEach(([ax, az], j) => {
+                    const [bx, bz] = ring[(j + 1) % ring.length];
+                    roof.quad([ax, eaves, az], [bx, eaves, bz], peak, peak, 0, 0, ax + bx - 2 * cx, az + bz - 2 * cz);
+                });
+                parts.push(roof.build());
+            }
+            tops.push(tent ? peak[1] : eaves);
+
+            return true;
+        });
+        if (own.length === 0) {
+            return [];
         }
-    }
-
-    const merged = mergeAll(geometries);
-    if (!merged) {
-        return null;
-    }
-
-    const material = buildingMaterial(circuit, { night, look, lowPower: options.lowPower });
-    if (material.map) {
+        const material = buildingMaterial(circuit, { night, look, lowPower: options.lowPower, glass });
         material.map.anisotropy = options.maxAniso;
-    }
+        const mesh = new THREE.Mesh(mergeAll(parts), material);
+        // The TV director's line of sight (tvDirector SIGHT): no post inside or behind a building. `tops` are the roofs as
+        // they are drawn, metres in the world.
+        mesh.userData.sight = { rings: own, height: baseHeight, tops };
 
-    const mesh = new THREE.Mesh(merged, material);
-    mesh.frustumCulled = true;
-
-    return mesh;
+        return mesh;
+    });
 }
 
 /**
@@ -1039,179 +1469,140 @@ function buildFacades(track, rings, baseHeight, terrainHeight, circuit, look, ni
  * които гледат към трасето, вертикални стени по останалите и покривна плоча.
  * Един mesh с две групи (конструкция / публика) → 2 draw call-а за всички.
  *
+ * Step 7 W6 B3: a stand is as high as it is deep (standHeight); under 9 m it
+ * is open and its walls follow the rows. Two tones, a dark gap under a roof,
+ * and past CROWD_REACH plain rows instead of people, where a blank wall stood.
+ *
  * @param {import('./track.js').Track} track
  * @param {Array<Array<[number, number]>>} rings
- * @param {(x: number, z: number) => number} terrainHeight
+ * @param {(ring: Array<[number, number]>) => boolean} clear Whether an outline keeps off the road
+ * @param {import('./terrain.js').TerrainSampler} sampler
  * @param {() => THREE.CanvasTexture} crowd
  * @returns {THREE.Mesh|null}
  */
-function buildOsmGrandstands(track, rings, terrainHeight, crowd) {
+function buildOsmGrandstands(track, rings, clear, sampler, crowd) {
     const structureParts = [];
     const crowdParts = [];
+    const add = (geometry, tone, parts = structureParts) => {
+        if (geometry) {
+            paintGeometryFlat(geometry, tone);
+            parts.push(geometry);
+        }
+    };
 
-    for (let r = 0; r < rings.length; r++) {
-        const ring = rings[r];
-        if (ring.length < 3) {
-            continue;
+    rings.forEach((ring, r) => {
+        if (ring.length < 3 || !clear(ring)) {
+            return;
         }
 
-        const height = LANDMARK_HEIGHT.grandstand * (0.85 + hashNoise(r * 7 + 1) * 0.3);
-        const plinthHeight = height * 0.3;
-        const centroid = ringCentroid(ring);
-        const base = terrainHeight(centroid[0], centroid[1]) - 0.4;
-
-        const plinth = extrudeRing(ring, plinthHeight, terrainHeight);
-        const roof = extrudeRing(ring, 0.4, terrainHeight);
-        if (!plinth || !roof) {
-            continue;
-        }
-        roof.translate(0, height, 0);
-        structureParts.push(plinth, roof);
-
-        const outwardSign = ringArea(ring) > 0 ? 1 : -1;
+        const [, depth, area] = outlineSpan(ring);
+        const height = standHeight(ring, r);
+        const roofed = height > 9;
+        const base = sampler.heightAt(...ringCentroid(ring)) - 0.4;
+        const front = base + height * 0.3;
+        const top = base + height;
+        // Седалките се качват навътре: наклон ~28°, но не по-дълбоко от
+        // половината контур (тесни трибуни).
+        const run = Math.min((top - front) * 1.3, depth / 2);
+        const outward = Math.sign(area);
         const walls = new QuadBuilder();
+        const rows = new QuadBuilder();
         const seats = new QuadBuilder();
-        const n = ring.length;
-
-        for (let j = 0; j < n; j++) {
-            const [ax, az] = ring[j];
-            const [bx, bz] = ring[(j + 1) % n];
-            const dx = bx - ax;
-            const dz = bz - az;
-            const len = Math.hypot(dx, dz);
-            if (len < 1) {
-                continue;
-            }
-
-            // Външна нормала на ръба според ориентацията на контура.
-            const ox = (outwardSign * dz) / len;
-            const oz = (-outwardSign * dx) / len;
-            const faceX = ox;
-            const faceZ = oz;
-
-            if (len >= 6 && edgeFacesTrack(track, (ax + bx) / 2, (az + bz) / 2, ox, oz)) {
-                // Седалките се качват навътре: наклон ~28°, но не по-дълбоко
-                // от половината контур (тесни трибуни).
-                const rise = height - plinthHeight;
-                const depth = Math.min(rise * 1.3, ringDepthAlong(ring, ax, az, -ox, -oz) * 0.5);
-                const slope = Math.hypot(depth, rise);
-
-                seats.quad(
-                    [ax, base + plinthHeight, az],
-                    [bx, base + plinthHeight, bz],
-                    [bx - ox * depth, base + height, bz - oz * depth],
-                    [ax - ox * depth, base + height, az - oz * depth],
-                    len / 10,
-                    slope / 10,
-                    faceX,
-                    faceZ
+        // The upper corners of the walls and, without a roof, of the slab behind the rows. There they draw back over the
+        // rows, so the sides with rows come first.
+        const upper = [...ring];
+        const facings = [];
+        for (const facing of [true, false]) {
+            ring.forEach(([ax, az], j) => {
+                const k = (j + 1) % ring.length;
+                const [bx, bz] = ring[k];
+                const len = Math.hypot(bx - ax, bz - az);
+                // Външна нормала на ръба според ориентацията на контура.
+                const ox = (outward * (bz - az)) / len;
+                const oz = (outward * (ax - bx)) / len;
+                const road = len < 6 ? Infinity : roadAhead(track, (ax + bx) / 2, (az + bz) / 2, ox, oz);
+                if (len < 1 || facing !== road < Infinity) {
+                    return;
+                }
+                const a = facing ? [ax - ox * run, az - oz * run] : upper[j];
+                const b = facing ? [bx - ox * run, bz - oz * run] : upper[k];
+                if (facing && !roofed) {
+                    for (const c of [j, k]) {
+                        // Between two sides with rows: to where both banks end, not to the end of the one that came last.
+                        const [px, pz] = (facings[c] ??= [ox, oz]);
+                        const back = run / Math.max(0.5, 1 + px * ox + pz * oz);
+                        upper[c] = [ring[c][0] - (px + ox) * back, ring[c][1] - (pz + oz) * back];
+                    }
+                }
+                // Under a roof the walls end short of it: a dark gap, the roof's own edge.
+                const high = facing || !roofed ? top : top - 1.6;
+                (!facing ? walls : road < CROWD_REACH ? seats : rows).quad(
+                    [ax, front, az],
+                    [bx, front, bz],
+                    [b[0], high, b[1]],
+                    [a[0], high, a[1]],
+                    ...crowdRepeat(len, Math.hypot(run, top - front)),
+                    ox,
+                    oz
                 );
-            } else {
-                walls.quad(
-                    [ax, base + plinthHeight, az],
-                    [bx, base + plinthHeight, bz],
-                    [bx, base + height, bz],
-                    [ax, base + height, az],
-                    len / 4,
-                    (height - plinthHeight) / 4,
-                    faceX,
-                    faceZ
-                );
-            }
+                if (high < top) {
+                    rows.quad([ax, high, az], [bx, high, bz], [bx, top, bz], [ax, top, az], 0, 0, ox, oz);
+                }
+            });
         }
 
-        const wallGeometry = walls.build();
-        if (wallGeometry) {
-            structureParts.push(wallGeometry);
-        }
-        const seatGeometry = seats.build();
-        if (seatGeometry) {
-            crowdParts.push(seatGeometry);
-        }
-    }
+        add(prism(ring, lowestLand(sampler, ring, base), front), COLORS.grandstandBase);
+        add(roofed ? prism(ring, top, top + 0.4) : prism(upper, top - 0.2, top), COLORS.grandstand);
+        add(walls.build(), COLORS.grandstand);
+        add(rows.build(), COLORS.grandstandRoof);
+        add(seats.build(), 0xffffff, crowdParts);
+    });
 
     const structure = mergeAll(structureParts);
     if (!structure) {
         return null;
     }
 
-    const structureMaterial = new THREE.MeshStandardMaterial({ color: COLORS.grandstand, metalness: 0.1, roughness: 0.75 });
+    const groups = [structure];
+    const materials = [new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.75 })];
     const seating = mergeAll(crowdParts);
-
-    let mesh;
     if (seating) {
-        const merged = mergeGeometries([structure, seating], true);
-        structure.dispose();
-        seating.dispose();
-        const crowdMaterial = new THREE.MeshStandardMaterial({ map: crowd(), metalness: 0, roughness: 0.9 });
-        mesh = new THREE.Mesh(merged, [structureMaterial, crowdMaterial]);
-    } else {
-        mesh = new THREE.Mesh(structure, structureMaterial);
+        groups.push(seating);
+        materials.push(new THREE.MeshStandardMaterial({ map: crowd(), metalness: 0, roughness: 0.9 }));
     }
 
-    mesh.geometry.computeBoundingSphere();
-    mesh.frustumCulled = true;
+    const mesh = new THREE.Mesh(mergeGeometries(groups, true), materials);
+    // Which outlines stand: realStands.js builds on them.
+    mesh.userData.plainStands = 'map';
+    mesh.userData.stood = rings.map((_, r) => r).filter((r) => rings[r].length > 2 && clear(rings[r]));
 
     return mesh;
 }
 
 /**
- * Дали ръб с външна нормала (ox, oz) в средна точка (mx, mz) гледа към
- * трасето: най-близката осева точка е пред него (под ~70°) и на < 90 m.
+ * How far the road lies in front of a stand's side, from its middle (mx, mz)
+ * with the outward normal (ox, oz): the distance to the nearest centreline
+ * point when that is before the side (within about 70°), else Infinity.
  *
  * @param {import('./track.js').Track} track
- * @returns {boolean}
+ * @returns {number} Metres
  */
-function edgeFacesTrack(track, mx, mz, ox, oz) {
+export function roadAhead(track, mx, mz, ox, oz) {
     const { xs, zs, count } = track;
-    let bestSq = Infinity;
-    let bestI = 0;
+    let dist = Infinity;
+    let ahead = 0;
 
     for (let i = 0; i < count; i += 4) {
         const dx = xs[i] - mx;
         const dz = zs[i] - mz;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < bestSq) {
-            bestSq = dSq;
-            bestI = i;
+        const d = Math.hypot(dx, dz);
+        if (d < dist) {
+            dist = d;
+            ahead = dx * ox + dz * oz;
         }
     }
 
-    const dist = Math.sqrt(bestSq);
-    if (dist > 90 || dist < 1e-3) {
-        return false;
-    }
-
-    const toTrack = ((xs[bestI] - mx) * ox + (zs[bestI] - mz) * oz) / dist;
-
-    return toTrack > 0.34;
-}
-
-/**
- * Колко дълбок е контурът навътре от точка (ax, az) по посока (dx, dz).
- *
- * @param {Array<[number, number]>} ring
- * @returns {number}
- */
-function ringDepthAlong(ring, ax, az, dx, dz) {
-    let depth = 0;
-    for (const [x, z] of ring) {
-        depth = Math.max(depth, (x - ax) * dx + (z - az) * dz);
-    }
-
-    return depth;
-}
-
-/** Знакова площ на контура (ориентация) в равнината XZ. */
-function ringArea(ring) {
-    let area = 0;
-    for (let j = 0; j < ring.length; j++) {
-        const [ax, az] = ring[j];
-        const [bx, bz] = ring[(j + 1) % ring.length];
-        area += ax * bz - bx * az;
-    }
-
-    return area / 2;
+    return ahead > 0.34 * dist ? dist : Infinity;
 }
 
 /**
@@ -1282,40 +1673,41 @@ class QuadBuilder {
 }
 
 /**
- * Издига един контур в обем, седнал върху общия терен (семплера) — същата
- * мрежа рендерира и релефа, така че сграда на хълм стои НА хълма, не виси до
- * него. Лекият минус компенсира наклона на терена под широк контур.
+ * Издига един контур в обем между две височини на света.
  *
  * @param {Array<[number, number]>} ring
- * @param {number} height
- * @param {(x: number, z: number) => number} terrainHeight
- * @returns {THREE.BufferGeometry|null}
+ * @param {number} bottom Metres
+ * @param {number} top
+ * @returns {THREE.BufferGeometry}
  */
-function extrudeRing(ring, height, terrainHeight) {
-    if (ring.length < 3) {
-        return null;
-    }
-
+function prism(ring, bottom, top) {
     // Shape живее в XY; z се обръща, за да съвпадне с XZ след ротацията.
     const shape = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
-
-    let geometry;
-    try {
-        geometry = new THREE.ExtrudeGeometry(shape, {
-            depth: height,
-            bevelEnabled: false,
-            curveSegments: 1,
-        });
-    } catch {
-        // Самопресичащ се контур — OSM ги има; пропускаме тихо.
-        return null;
-    }
-
+    const geometry = new THREE.ExtrudeGeometry(shape, { depth: top - bottom, bevelEnabled: false, curveSegments: 1 });
     geometry.rotateX(-Math.PI / 2);
-    const centroid = ringCentroid(ring);
-    geometry.translate(0, terrainHeight(centroid[0], centroid[1]) - 0.4, 0);
+    geometry.translate(0, bottom, 0);
 
     return geometry;
+}
+
+/**
+ * A metre under the lowest land below an outline's sides, as it is drawn: what
+ * stands on a slope goes down to it, so nothing hangs in the air.
+ *
+ * @param {import('./terrain.js').TerrainSampler} sampler
+ * @param {Array<[number, number]>} ring
+ * @param {number} lowest What the thing stands on in its middle, metres
+ * @returns {number} Metres
+ */
+function lowestLand(sampler, ring, lowest) {
+    ring.forEach(([ax, az], j) => {
+        const [bx, bz] = ring[(j + 1) % ring.length];
+        for (let t = 0; t < 1; t += 2 / Math.hypot(bx - ax, bz - az)) {
+            lowest = Math.min(lowest, sampler.drawnHeightAt(ax + (bx - ax) * t, az + (bz - az) * t));
+        }
+    });
+
+    return lowest - 1;
 }
 
 /**
@@ -1410,14 +1802,31 @@ function ringCentroid(ring) {
 
 // ── Процедурни трибуни ──────────────────────────────────────────────────
 
-const GRANDSTAND = {
+export const GRANDSTAND = {
     depth: 18, // дълбочина навън, m
     height: 12, // височина, m
     section: 26, // дължина на секция по трасето, m
     span: 165, // колко от правата да покрием, m
     gapMain: 7, // отстъп от ръба на асфалта на правата, m
-    gapCorner: 9, // в завоите — зад чакъла (decor.js: до half + 7.8)
+    gapCorner: 9, // в завоите — зад чакъла (decor.js: до half + 7.8), at least
+    // A corner stand's front stays this far behind the sim's wall (track.js),
+    // room for the armco and the stand's fence. At gap 9 alone Spa's wall ran
+    // 1 m past one stand's front: the car drove through its fence and into
+    // the crowd.
+    clear: 1,
+    // The bank's front edge sits height × (1 − drop) = 1.44 m up (step 7
+    // W1.4): at 0.6 the stand showed 4.8 m of blank wall to the track.
+    drop: 0.88,
 };
+
+/**
+ * decor.js buildTyreStacks / buildTecproBarriers: the back of their catch
+ * fence (half + 9.7) and its 12 cm poles, plus a hand's width.
+ */
+const DECOR_BARRIER_BACK = 10.05;
+
+/** A stand's catch fence: this far behind the sim's wall, past the armco's posts. */
+const STAND_FENCE = 0.65;
 
 /**
  * Процедурни трибуни: главната срещу питовете на старт/финала (както на всяка
@@ -1426,7 +1835,7 @@ const GRANDSTAND = {
  * зависи от пълнотата на OSM.
  *
  * Инстанцирани (тяло/покрив/борд + фигури) и без сянка — леко за телефон.
- * Публиката е САМО на наклонената банка (материал по група на BoxGeometry).
+ * Публиката е САМО на наклонената банка (материал по група).
  *
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
@@ -1438,47 +1847,52 @@ const GRANDSTAND = {
  */
 function buildGrandstands(track, circuit, pitRange, terrainHeight, look, crowd) {
     const { xs, ys, zs, nx, nz, tx, tz, count, spacing } = track;
-    const { depth: DEPTH, height: HEIGHT, section: SECTION } = GRANDSTAND;
+    const { depth: DEPTH, height: HEIGHT, section: SECTION, drop: DROP } = GRANDSTAND;
     const group = new THREE.Group();
     const step = Math.max(1, Math.round(SECTION / spacing));
+    // Sections stand step rows apart (28 m at 4 m rows): each is that long,
+    // so a straight run has no gaps (SECTION × 0.9 left 4.6 m ones). The TV
+    // rings (decor.js computeGrandstandBounds) keep SECTION; the director
+    // grows them by 8 m anyway (tvDirector PLACE.standClear).
+    const LENGTH = step * spacing;
 
     const placements = grandstandPlacements(track, circuit, pitRange);
     const totalSections = placements.reduce((sum, p) => sum + p.sections, 0);
 
     const concrete = new THREE.MeshStandardMaterial({ color: COLORS.grandstand, metalness: 0.0, roughness: 0.85 });
     const crowdMat = new THREE.MeshStandardMaterial({ map: crowd(), color: 0xffffff, metalness: 0.0, roughness: 0.9 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: COLORS.grandstandRoof, metalness: 0.45, roughness: 0.5 });
+    // Metalness 0.45 left the roof's underside, lit only by the sky, black.
+    const roofMat = new THREE.MeshStandardMaterial({ color: COLORS.grandstandRoof, metalness: 0.1, roughness: 0.8 });
 
-    // Неутрални информационни пана пред главната трибуна.
-    const hoarding = makeHoardingTexture();
-    hoarding.repeat.set(3, 1);
+    // Падок бордовете пред главната трибуна (същите думи като hoardings.js).
+    const hoarding = makeHoardingTexture(circuitNameBg(track.slug));
+    hoarding.repeat.set(2, 1);
+    // Softer than the boards on the walls: beside the people of the stand their black and white pieces beat past the start's chase camera.
+    const wash = hoarding.image.getContext('2d');
+    wash.fillStyle = 'rgba(80, 72, 76, 0.4)';
+    wash.fillRect(0, 0, hoarding.image.width, hoarding.image.height);
     const hoardMat = new THREE.MeshStandardMaterial({ map: hoarding, metalness: 0.1, roughness: 0.6 });
-    const hoardGeo = new THREE.BoxGeometry(0.3, 1.3, SECTION * 0.95);
+    const hoardGeo = new THREE.BoxGeometry(0.3, 1.3, LENGTH * 0.96);
 
-    // Наклонена седяща банка вместо блокче: свалям горния ръб откъм трасето, за
-    // да се вдига навън, както истинска трибуна. +X сочи към трасето след
-    // rotation.y. Горната стена на кутията (група py = 2) става банката —
-    // само тя носи публиката; UV-то ѝ се мащабира така, че един човек от
-    // картата да е ≈0.5 m (20 места на тайл).
-    const bodyGeo = new THREE.BoxGeometry(DEPTH, HEIGHT, SECTION * 0.9);
-    {
-        const p = bodyGeo.attributes.position;
-        const nrm = bodyGeo.attributes.normal;
-        const uv = bodyGeo.attributes.uv;
-        for (let v = 0; v < p.count; v++) {
-            if (nrm.getY(v) > 0.5) {
-                uv.setXY(v, uv.getX(v) * (DEPTH / 10), uv.getY(v) * ((SECTION * 0.9) / 10));
-            }
-            if (p.getY(v) > 0) {
-                const front = (p.getX(v) + DEPTH / 2) / DEPTH; // 1 откъм трасето, 0 отзад
-                p.setY(v, p.getY(v) - HEIGHT * 0.6 * front);
-            }
-        }
-        bodyGeo.computeVertexNormals();
+    // Наклонена седяща банка вместо блокче, вдига се навън, както истинска
+    // трибуна. +X сочи към трасето след rotation.y. Само банката носи
+    // публиката: its uv runs seats along the track (u, towards the viewer's
+    // right from the track) and rows up the slope (v, heads towards the back).
+    const [X, Y, Z] = [DEPTH / 2, HEIGHT / 2, LENGTH / 2];
+    const lip = Y - HEIGHT * DROP;
+    const [shell, frame, bank] = [new QuadBuilder(), new QuadBuilder(), new QuadBuilder()];
+    bank.quad([X, lip, Z], [X, lip, -Z], [-X, Y, -Z], [-X, Y, Z], ...crowdRepeat(LENGTH, Math.hypot(DEPTH, HEIGHT * DROP)), 1, 0);
+    shell.quad([X, -Y, Z], [X, -Y, -Z], [X, lip, -Z], [X, lip, Z], 0, 0, 1, 0);
+    // The back and the frame under the seats' slab are a quarter darker (step 7 W6): no blank face the size of a house.
+    frame.quad([-X, -Y, Z], [-X, -Y, -Z], [-X, Y, -Z], [-X, Y, Z], 0, 0, -1, 0);
+    for (const z of [-Z, Z]) {
+        frame.quad([-X, -Y, z], [X, -Y, z], [X, lip - 1, z], [-X, Y - 1, z], 0, 0, 0, z);
+        shell.quad([-X, Y - 1, z], [X, lip - 1, z], [X, lip, z], [-X, Y, z], 0, 0, 0, z);
     }
-    const bodyMats = [concrete, concrete, crowdMat, concrete, concrete, concrete];
+    const bodyGeo = mergeGeometries([shell, frame, bank].map((quads) => quads.build()), true);
+    const bodyMats = [concrete, new THREE.MeshStandardMaterial({ color: COLORS.grandstandBase, metalness: 0, roughness: 0.85 }), crowdMat];
 
-    const roofGeo = new THREE.BoxGeometry(DEPTH * 0.92, 0.4, SECTION * 0.96);
+    const roofGeo = new THREE.BoxGeometry(DEPTH * 0.92, 0.4, LENGTH);
 
     // Инстанцирани: 3 draw call-а (тяло/покрив/борд) вместо десетки меша — и
     // толкова по-малко в сенчестия pass.
@@ -1486,33 +1900,33 @@ function buildGrandstands(track, circuit, pitRange, terrainHeight, look, crowd) 
     const roofs = new THREE.InstancedMesh(roofGeo, roofMat, totalSections);
     const hoards = new THREE.InstancedMesh(hoardGeo, hoardMat, totalSections);
 
-    // 3D публика на предните редове: при близък поглед текстурата е плоска,
-    // а няколко десетки low-poly фигури я „отлепят". Всички торсове, ръце и
-    // крака остават ЕДИН инстанциран меш; главите са вторият. По-естественият
-    // силует така не добавя draw calls спрямо старите кубчета.
+    // 3D публика на предния ред: при близък поглед текстурата е плоска, а
+    // няколко десетки low-poly фигури я „отлепят". Всички торсове, ръце и
+    // крака остават ЕДИН инстанциран меш; главите са вторият. At 0.6 scale
+    // and in the front row only they match the painted crowd (a full-size
+    // figure spanned three painted rows: giants in a queue).
     const perRow = 10;
-    const figureRows = 2;
+    const figureRows = 1;
+    const FIGURE_SCALE = 0.6;
     const bodyParts = [];
     const addBodyPart = (geometry, shade) => {
-        const colors = new Float32Array(geometry.attributes.position.count * 3);
-        colors.fill(shade);
-        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        paintGeometryFlat(geometry, shade);
         bodyParts.push(geometry);
     };
     const torso = new THREE.CylinderGeometry(0.16, 0.22, 0.42, 6, 1);
     torso.scale(1, 1, 0.75);
     torso.translate(0, 0.36, 0);
-    addBodyPart(torso, 1);
+    addBodyPart(torso, 0xffffff);
     for (const side of [-1, 1]) {
         const arm = new THREE.CylinderGeometry(0.042, 0.05, 0.34, 5, 1);
         arm.rotateZ(side * 0.18);
         arm.translate(side * 0.205, 0.34, 0);
-        addBodyPart(arm, 0.88);
+        addBodyPart(arm, 0xf1f1f1);
 
         const leg = new THREE.CylinderGeometry(0.05, 0.06, 0.28, 5, 1);
         leg.rotateX(-0.38);
         leg.translate(side * 0.075, 0.11, 0.045);
-        addBodyPart(leg, 0.26);
+        addBodyPart(leg, 0x8c8c8c);
     }
     const figureGeo = mergeGeometries(bodyParts, false);
     for (const part of bodyParts) {
@@ -1550,9 +1964,11 @@ function buildGrandstands(track, circuit, pitRange, terrainHeight, look, crowd) 
 
     for (const placement of placements) {
         const { sign, gap } = placement;
+        const wall = sign > 0 ? track.wallRight : track.wallLeft;
 
         for (let s = 0; s < placement.sections; s++) {
-            const i = (((placement.startRow + s * step) % count) + count) % count;
+            const sectionRow = placement.startRow + s * step;
+            const i = ((sectionRow % count) + count) % count;
             const half = track.halfWidths[i];
             // Наклонената банка гледа към +X в локални координати; от лявата
             // страна (sign<0) секцията се обръща на 180°, за да гледа трасето.
@@ -1571,15 +1987,18 @@ function buildGrandstands(track, circuit, pitRange, terrainHeight, look, crowd) 
             position.set(cx, groundY + HEIGHT + 0.4, cz);
             roofs.setMatrixAt(n, matrix.compose(position, quaternion, scale));
 
-            // Рекламен борд пред трибуната, на банкета (в завоите там е чакъл
-            // — без борд).
+            // Рекламен борд пред трибуната (в завоите там е чакъл — без борд).
+            // Never inside the drivable corridor: its face is on the wall line
+            // (track.js), on top of the pit straight's 1 m concrete wall
+            // (trackside.js), or past the straight behind the armco and over it.
             if (placement.hoardings) {
-                const hoardOff = sign * (half + gap * 0.4);
-                position.set(
-                    xs[i] + nx[i] * hoardOff,
-                    vergeHeight(track, i, hoardOff, 0.65),
-                    zs[i] + nz[i] * hoardOff
-                );
+                const onWall = sectionRow >= pitRange.from && sectionRow <= pitRange.to && pitRange.from !== pitRange.to;
+                const lateral = sign * wall[i];
+                const hoardOff = sign * (wall[i] + (onWall ? 0.15 : 0.45));
+                const base = onWall
+                    ? ys[i] - lateral * track.bankSlope[i] + 1.0
+                    : Math.max(vergeHeight(track, i, lateral, -0.12), terrainHeight(xs[i] + nx[i] * lateral, zs[i] + nz[i] * lateral)) + 1.03;
+                position.set(xs[i] + nx[i] * hoardOff, base + 0.66, zs[i] + nz[i] * hoardOff);
                 hoards.setMatrixAt(hoard++, matrix.compose(position, quaternion, scale));
             }
 
@@ -1595,18 +2014,18 @@ function buildGrandstands(track, circuit, pitRange, terrainHeight, look, crowd) 
                     // Локално в рамката на секцията: x към трасето, y върху
                     // наклонената банка (същата формула като смъкването на
                     // върховете ѝ).
-                    const seatX = DEPTH / 2 - 1.4 - row * 2.6 + (hashNoise(personSeed * 2.31) - 0.5) * 0.28;
+                    const seatX = DEPTH / 2 - 0.4 - row * 0.7 + (hashNoise(personSeed * 2.31) - 0.5) * 0.1;
                     const seatFront = (seatX + DEPTH / 2) / DEPTH;
                     local.set(
                         seatX,
-                        HEIGHT * (1 - 0.6 * seatFront) + 0.28,
-                        (p / (perRow - 1) - 0.5) * SECTION * 0.8 + (hashNoise(personSeed * 3.73) - 0.5) * 0.42
+                        HEIGHT * (1 - DROP * seatFront) + 0.05,
+                        (p / (perRow - 1) - 0.5) * LENGTH * 0.8 + (hashNoise(personSeed * 3.73) - 0.5) * 0.42
                     );
                     local.applyQuaternion(quaternion);
 
                     position.set(cx + local.x, groundY + local.y, cz + local.z);
-                    const width = 0.9 + hashNoise(personSeed * 4.91) * 0.2;
-                    const height = 0.88 + hashNoise(personSeed * 6.13) * 0.22;
+                    const width = (0.9 + hashNoise(personSeed * 4.91) * 0.2) * FIGURE_SCALE;
+                    const height = (0.88 + hashNoise(personSeed * 6.13) * 0.22) * FIGURE_SCALE;
                     personScale.set(width, height, width);
                     jitterQuaternion.setFromAxisAngle(UP, (hashNoise(personSeed * 7.19) - 0.5) * 0.36);
                     personQuaternion.copy(quaternion).multiply(jitterQuaternion);
@@ -1626,33 +2045,27 @@ function buildGrandstands(track, circuit, pitRange, terrainHeight, look, crowd) 
         }
 
         // Защитна ограда между трасето и трибуните — по целия им фронт. Долният
-        // ръб слиза под банкета (иначе виси).
-        group.add(
-            fenceMesh(
-                track,
-                placement.startRow,
-                placement.startRow + placement.sections * step,
-                sign * (track.halfWidths[0] + placement.fenceGap),
-                -0.8,
-                3.2
-            )
-        );
+        // ръб слиза под банкета (иначе виси). It follows the sim's wall
+        // behind the armco, the pit straight's wall and the boards (at half + 2
+        // the start stand's stood inside the drivable corridor); a corner
+        // stand leaves the rows where decor's tyre wall or Tecpro has its own.
+        const fenceAt = (r, i) => sign * (wall[i] + STAND_FENCE);
+        const start = placement.startRow - Math.floor(step / 2);
+        for (const [from, to] of placement.fenceRuns ?? [[start, start + placement.sections * step]]) {
+            group.add(fenceMesh(track, from, to, fenceAt, -0.8, placement.hoardings ? 4 : 3.2));
+        }
     }
 
-    bodies.count = n;
-    roofs.count = n;
     hoards.count = hoard;
     figures.count = figure;
     heads.count = figure;
     for (const mesh of [bodies, roofs, hoards, figures, heads]) {
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) {
-            mesh.instanceColor.needsUpdate = true;
-        }
-        mesh.castShadow = false;
         mesh.computeBoundingSphere();
-        mesh.frustumCulled = true;
         group.add(mesh);
+        if (mesh !== hoards) {
+            // What realStands.js builds anew.
+            mesh.userData.plainStands = 'start';
+        }
     }
 
     return group;
@@ -1666,9 +2079,10 @@ function buildGrandstands(track, circuit, pitRange, terrainHeight, look, crowd) 
  * @param {import('./track.js').Track} track
  * @param {import('./circuits.js').CircuitStyle} circuit
  * @param {{from: number, to: number, sign: number}} pitRange
- * @returns {Array<{startRow: number, sections: number, sign: number, gap: number, fenceGap: number, hoardings: boolean}>}
+ * @returns {Array<{startRow: number, sections: number, sign: number, gap: number, fenceRuns?: Array<[number, number]>, hoardings: boolean}>}
+ *          fenceRuns: a corner stand's catch-fence rows (none where decor draws its own)
  */
-function grandstandPlacements(track, circuit, pitRange) {
+export function grandstandPlacements(track, circuit, pitRange) {
     const { xs, zs, nx, nz, count, spacing } = track;
     const { section: SECTION, span: SPAN } = GRANDSTAND;
     const step = Math.max(1, Math.round(SECTION / spacing));
@@ -1679,7 +2093,6 @@ function grandstandPlacements(track, circuit, pitRange) {
             sections: Math.max(3, Math.round(SPAN / SECTION)),
             sign: -pitRange.sign,
             gap: GRANDSTAND.gapMain,
-            fenceGap: 2.0, // оградата е пред бордовете, на банкета
             hoardings: true,
         },
     ];
@@ -1701,6 +2114,10 @@ function grandstandPlacements(track, circuit, pitRange) {
         ? [Math.round(circuit.tunnel.from / spacing), Math.round(circuit.tunnel.to / spacing)]
         : null;
     const osmStands = (track.landmarks?.grandstands ?? []).map(ringCentroid);
+    // decor.js draws its tyre walls / Tecpro (and their catch fence) on these
+    // rows, ± 6 (barrierRanges), as trackside.js barrierKinds reads them.
+    const decorRanges = circuit.streetWalls !== true && circuit.runoff !== 'none' ? curvatureRanges(track, 0.022, 4) : [];
+    const decorRow = (row, sign) => decorRanges.some((range) => -range.side === sign && inWrapped(row, range.from - 6, range.to + 6));
 
     const ranges = curvatureRanges(track, 0.02, 6).sort((a, b) => b.peak - a.peak);
     for (const range of ranges) {
@@ -1721,97 +2138,77 @@ function grandstandPlacements(track, circuit, pitRange) {
             continue;
         }
 
+        // Over the stand's rows: the farthest barrier it must clear (the sim's
+        // wall, or decor's catch fence) against the narrowest road, so every
+        // section's front (its own half + gap) is clear of it; and the runs of
+        // rows where the stand's catch fence stands (not where decor's does).
+        const wall = sign > 0 ? track.wallRight : track.wallLeft;
+        const fenceRuns = [];
+        let back = 0;
+        let half = Infinity;
+        for (let r = startRow - Math.ceil(step / 2); r <= endRow - Math.floor(step / 2); r++) {
+            const i = ((r % count) + count) % count;
+            const decor = decorRow(r, sign);
+            const run = fenceRuns[fenceRuns.length - 1];
+            half = Math.min(half, track.halfWidths[i]);
+            back = Math.max(back, wall[i] + GRANDSTAND.clear, decor ? track.halfWidths[i] + DECOR_BARRIER_BACK : 0);
+            if (decor) {
+                continue;
+            }
+            if (run?.[1] === r - 1) {
+                run[1] = r;
+            } else {
+                fenceRuns.push([r, r]);
+            }
+        }
+        const gap = Math.max(GRANDSTAND.gapCorner, back - half);
+
         const mid = (((startRow + Math.round((sections * step) / 2)) % count) + count) % count;
-        const off = sign * (track.halfWidths[mid] + GRANDSTAND.gapCorner + GRANDSTAND.depth / 2);
+        const off = sign * (track.halfWidths[mid] + gap + GRANDSTAND.depth / 2);
         const cx = xs[mid] + nx[mid] * off;
         const cz = zs[mid] + nz[mid] * off;
         if (osmStands.some(([sx, sz]) => Math.hypot(sx - cx, sz - cz) < 45)) {
             continue;
         }
 
-        placements.push({
-            startRow,
-            sections,
-            sign,
-            gap: GRANDSTAND.gapCorner,
-            fenceGap: GRANDSTAND.gapCorner - 0.6, // зад чакъла, пред трибуната
-            hoardings: false,
-        });
+        placements.push({ startRow, sections, sign, gap, fenceRuns: fenceRuns.filter(([from, to]) => to > from), hoardings: false });
     }
 
-    return placements;
+    // Outside a hairpin a stand can reach the road's other leg (Imola, 3,330 m): the chase camera flew through its rows.
+    return placements.filter((placement) => !sectionRings(track, placement).some((ring) => overlapsTrack(track, ring, track.width / 2 - 1)));
 }
 
-// ── Стълбчета и маршал ──────────────────────────────────────────────────
+/** The sections of one placement in plan. */
+function sectionRings({ xs, zs, nx, nz, tx, tz, count, spacing, halfWidths }, { startRow, sections, sign, gap }) {
+    const step = Math.max(1, Math.round(GRANDSTAND.section / spacing));
+    const along = (step * spacing) / 2;
+
+    return Array.from({ length: sections }, (_, s) => {
+        const i = (((startRow + s * step) % count) + count) % count;
+        const near = sign * (halfWidths[i] + gap);
+        const far = near + sign * GRANDSTAND.depth;
+
+        return [[-along, near], [along, near], [along, far], [-along, far]].map(([a, c]) => [xs[i] + tx[i] * a + nx[i] * c, zs[i] + tz[i] * a + nz[i] * c]);
+    });
+}
 
 /**
- * Стълбчета встрани от трасето.
- *
- * Чисто визуални, но носят усещането за скорост: без периферни обекти, които
- * прелитат, плоският асфалт не дава референция колко бързо се движиш.
+ * The procedural stands in plan, one [x, z] ring a section: what trees and barriers keep out of.
  *
  * @param {import('./track.js').Track} track
- * @param {{from: number, to: number, sign: number}} pitRange Пропуска се пит зоната
- * @returns {THREE.InstancedMesh}
+ * @param {import('./circuits.js').CircuitStyle} circuit
+ * @param {{from: number, to: number, sign: number}} pitRange
+ * @returns {Array<Array<[number, number]>>}
  */
-function buildDistanceMarkers(track, pitRange) {
-    const { xs, zs, nx, nz, count, spacing, halfWidths } = track;
-
-    const every = Math.max(1, Math.round(25 / spacing));
-    const capacity = Math.floor(count / every) * 2;
-
-    // Пит зоната в увити редове: [from..to] спрямо ред 0 може да е отрицателно.
-    const inPit = (i) => {
-        const wrapped = i > count / 2 ? i - count : i;
-        return wrapped > pitRange.from && wrapped < pitRange.to;
-    };
-
-    const geometry = new THREE.BoxGeometry(0.25, 1.1, 0.25);
-    const material = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 0.9 });
-    const mesh = new THREE.InstancedMesh(geometry, material, capacity);
-
-    const matrix = new THREE.Matrix4();
-    const colour = new THREE.Color();
-    let instance = 0;
-
-    for (let i = 0; i < count; i += every) {
-        if (instance + 1 >= capacity) {
-            break;
-        }
-
-        for (const side of [1, -1]) {
-            // На страната на питовете стълбчето би стояло в питлейна.
-            if (inPit(i) && side === pitRange.sign) {
-                continue;
-            }
-
-            const offset = (halfWidths[i] + 2.5) * side;
-            // Основата е вкопана 0.4 m във вержа — стълбче на наклонен банкет
-            // иначе показва ръба на кутията си.
-            matrix.setPosition(
-                xs[i] + nx[i] * offset,
-                vergeHeight(track, i, offset, 0.55 - 0.4),
-                zs[i] + nz[i] * offset
-            );
-            mesh.setMatrixAt(instance, matrix);
-
-            colour.set(instance % 4 < 2 ? COLORS.marker : COLORS.markerAlt);
-            mesh.setColorAt(instance, colour);
-
-            instance++;
-        }
+export function grandstandRings(track, circuit, pitRange) {
+    if (!circuit.startGrandstands) {
+        return [];
     }
 
-    mesh.count = instance;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) {
-        mesh.instanceColor.needsUpdate = true;
-    }
-    mesh.computeBoundingSphere();
-    mesh.frustumCulled = true;
-
-    return mesh;
+    return grandstandPlacements(track, circuit, pitRange).flatMap((placement) => sectionRings(track, placement));
 }
+
+// ── Маршал ──────────────────────────────────────────────────────────────
 
 /**
  * Маршал на банкета до стартовата линия. Вее кариран флаг на финалната
@@ -1821,9 +2218,10 @@ function buildDistanceMarkers(track, pitRange) {
  * без значение (локален, frustum-culled).
  *
  * @param {import('./track.js').Track} track
+ * @param {boolean} phone Tier P: the flag links decor.js's one cloth program
  * @returns {{group: THREE.Group, flagPivot: THREE.Group}}
  */
-function buildMarshal(track) {
+function buildMarshal(track, phone) {
     const group = new THREE.Group();
 
     const hiVis = new THREE.MeshStandardMaterial({ color: 0xff7a1a, roughness: 0.6 }); // оранжев елек
@@ -1858,9 +2256,14 @@ function buildMarshal(track) {
 
     const flagGeo = new THREE.PlaneGeometry(0.7, 0.45);
     flagGeo.translate(0.35, 0, 0); // виси от пръта надясно
+    const checks = makeCheckeredTexture(8, 8);
+    if (phone) {
+        paintGeometryFlat(flagGeo, 0xffffff);
+    }
     const flag = new THREE.Mesh(
         flagGeo,
-        new THREE.MeshStandardMaterial({ map: makeCheckeredTexture(8, 8), side: THREE.DoubleSide, roughness: 0.9 })
+        // x ≥ 0 over a negative width: the cloths' ripple weighs exactly 0 here.
+        phone ? makeFlagMaterial(checks, { width: -1, phone }) : new THREE.MeshStandardMaterial({ map: checks, side: THREE.DoubleSide, roughness: 0.9 })
     );
     flag.position.y = 0.62;
     flagPivot.add(flag);
@@ -1914,38 +2317,63 @@ function makeCheckeredTexture(columns, rowsCount) {
 }
 
 /**
- * Процедурна текстура на информационните пана пред трибуната: цветни
- * блокове с неутрални състезателни фрази. Не чете конфигурационни марки,
- * затова този резервен път също не може да покаже продукт.
+ * Бордовете пред главната трибуна: думите на hoardings.js (Падок• с
+ * червената точка от логото, padok.bg, ПРОГНОЗИ), името на пистата на
+ * кирилица и български трикольор. Един повтор е 1024 × 100 px за ~13.4 m ×
+ * 1.3 m борд (repeat 2), така че буквите не са сплескани. Никакви марки,
+ * никакво „F1".
  *
+ * @param {string} name The circuit's place name (hoardings.js circuitNameBg)
  * @returns {THREE.CanvasTexture}
  */
-function makeHoardingTexture() {
-    const w = 512;
-    const h = 64;
+function makeHoardingTexture(name) {
+    const w = 1024;
+    const h = 100;
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
 
-    const colors = ['#c0392b', '#2c3e50', '#16a085', '#e67e22', '#2980b9', '#8e44ad', '#f1c40f', '#ecf0f1'];
-    const names = ['ИГРА', 'АПЕКС', 'ЧИСТА ЛИНИЯ', 'СЕКТОР', 'ПИТ ЛЕЙН'];
+    const [brand, site, league] = BRAND_WORDS;
+    // [words, background, letters, width share]; the dot never sits on red.
+    // The name gets the widest panel: МЕКСИКО СИТИ has twelve letters.
+    const panels = [
+        [brand, '#141518', '#f2f2f2', 0.19],
+        [site, '#d42a26', '#ffffff', 0.2],
+        [league, '#f2f2f2', '#141518', 0.2],
+        [name, '#14213d', '#ffffff', 0.31],
+        [null, '', '', 0.1],
+    ];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     let x = 0;
-    let k = 0;
-    while (x < w) {
-        const bw = 96 + hashNoise(k * 5.3) * 32;
-        ctx.fillStyle = colors[Math.floor(hashNoise(k * 1.7) * colors.length)];
-        ctx.fillRect(x, 0, bw, h);
-        ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(x + 6, 12, bw - 12, h - 24);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 22px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(names[k % names.length], x + bw / 2, h / 2, bw - 20);
+    for (const [words, bg, fg, share] of panels) {
+        const bw = Math.round(share * w);
+        if (words === null) {
+            ['#ffffff', '#00966e', '#d62612'].forEach((colour, band) => {
+                ctx.fillStyle = colour;
+                ctx.fillRect(x, (band * h) / 3, bw, h / 3 + 1);
+            });
+        } else {
+            ctx.fillStyle = bg;
+            ctx.fillRect(x, 0, bw, h);
+            const dot = words === brand;
+            let size = 60;
+            ctx.font = `bold ${size}px sans-serif`;
+            const room = bw * (dot ? 0.74 : 0.86);
+            size = Math.floor(Math.min(size, (size * room) / (ctx.measureText(words).width || 1)));
+            ctx.font = `bold ${size}px sans-serif`;
+            const centre = x + bw / 2 - (dot ? size * 0.2 : 0);
+            ctx.fillStyle = fg;
+            ctx.fillText(words, centre, h / 2 + 2);
+            if (dot) {
+                ctx.fillStyle = '#d42a26';
+                ctx.beginPath();
+                ctx.arc(centre + ctx.measureText(words).width / 2 + size * 0.3, h / 2 + size * 0.28, size * 0.14, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
         x += bw;
-        k++;
     }
 
     const texture = new THREE.CanvasTexture(canvas);

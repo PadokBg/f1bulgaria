@@ -7,6 +7,9 @@ namespace App\Services\Game;
 use App\Jobs\ValidateGameLapJob;
 use App\Models\GameLapRecord;
 use App\Models\User;
+use App\Support\PublicName;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -21,6 +24,8 @@ use Illuminate\Support\Facades\Cache;
  */
 class LeaderboardService
 {
+    public function __construct(private readonly GameLobbyState $lobby) {}
+
     /**
      * Лилавите (рекордни) времена за пистата.
      *
@@ -49,10 +54,23 @@ class LeaderboardService
      * дали има сървърен дух за дуел („Карай срещу…"); $since ограничава до
      * седмичното предизвикателство (пистата на уикенда).
      *
-     * @return Collection<int, array{user_id: int, name: string, avatar: string|null, lap_ms: int, is_you: bool, has_ghost: bool}>
+     * $excludeReview drops the laps the server flagged (W3.8) and keeps
+     * pending ones: for a placement that cannot be corrected once sent, such
+     * as the weekly digest mail. $verifiedOnly is stricter (the Monday wrap).
+     *
+     * `steer_class` is the class of the row's own best lap (W5.10): null
+     * while that lap waits for its replay, and for laps from before C2.
+     *
+     * @return Collection<int, array{user_id: int, name: string, avatar: string|null, lap_ms: int, is_you: bool, has_ghost: bool, steer_class: 'digital'|'analog'|null}>
      */
-    public function topLaps(string $trackSlug, ?User $viewer = null, int $limit = 10, ?Carbon $since = null): Collection
-    {
+    public function topLaps(
+        string $trackSlug,
+        ?User $viewer = null,
+        int $limit = 10,
+        ?Carbon $since = null,
+        bool $verifiedOnly = false,
+        bool $excludeReview = false,
+    ): Collection {
         // has_ghost е нарочно all-time и в седмичния изглед (без $since):
         // ghostOf() винаги сервира най-добрата обиколка на потребителя изобщо,
         // така че дуелът има смисъл независимо кога е карана седмичната.
@@ -65,24 +83,40 @@ class LeaderboardService
             ->map(fn ($id): int => (int) $id)
             ->all();
 
-        return GameLapRecord::query()
-            ->counted()
-            ->where('game_lap_records.track_slug', $trackSlug)
-            ->when($since !== null, fn ($query) => $query->where('game_lap_records.created_at', '>=', $since))
+        $rows = $this->boardLaps($trackSlug, $since, $verifiedOnly, $excludeReview)
             ->join('users', 'users.id', '=', 'game_lap_records.user_id')
             ->groupBy('game_lap_records.user_id', 'users.name', 'users.avatar_path')
             ->selectRaw('game_lap_records.user_id, users.name, users.avatar_path, MIN(lap_ms) as lap_ms')
             ->orderByRaw('MIN(lap_ms)')
             ->limit($limit)
-            ->get()
-            ->map(fn (GameLapRecord $row): array => [
-                'user_id' => (int) $row->user_id,
-                'name' => (string) $row->name,
-                'avatar' => $row->avatar_path !== null ? (string) $row->avatar_path : null,
-                'lap_ms' => (int) $row->lap_ms,
-                'is_you' => $viewer !== null && (int) $row->user_id === $viewer->id,
-                'has_ghost' => in_array((int) $row->user_id, $withGhosts, true),
-            ]);
+            ->get();
+
+        $steerClasses = $this->bestLapSteerClasses($rows, $trackSlug, $since, $verifiedOnly, $excludeReview);
+
+        return $rows->map(fn (GameLapRecord $row): array => [
+            'user_id' => (int) $row->user_id,
+            // Boards show „Иван П.", never the full users.name (owner decision 23.09).
+            'name' => PublicName::short((string) $row->name),
+            'avatar' => $row->avatar_path !== null ? (string) $row->avatar_path : null,
+            'lap_ms' => (int) $row->lap_ms,
+            'is_you' => $viewer !== null && (int) $row->user_id === $viewer->id,
+            'has_ghost' => in_array((int) $row->user_id, $withGhosts, true),
+            'steer_class' => $steerClasses[(int) $row->user_id] ?? null,
+        ]);
+    }
+
+    /**
+     * How many players the track's board ranks: everyone with a counted lap
+     * there, all-time. The same population as rankOf() and preview(), so the
+     * page's „#N от M" (C4) never compares a rank with another board's size.
+     */
+    public function rankedUsers(string $trackSlug): int
+    {
+        return GameLapRecord::query()
+            ->counted()
+            ->where('track_slug', $trackSlug)
+            ->distinct()
+            ->count('user_id');
     }
 
     /**
@@ -163,9 +197,14 @@ class LeaderboardService
      */
     public function ghostOf(int $userId, string $trackSlug): ?GameLapRecord
     {
-        // Изричен списък колони: без него редът идва с input_trace (до 620 KB
-        // MEDIUMTEXT), който отговорът изобщо не ползва. Tiebreak-ът по id
-        // огледално повтаря pruneGhostFrames — двете винаги сочат един ред.
+        // An explicit column list: without it the row brings input_trace (up
+        // to 620 KB of MEDIUMTEXT), which the response never uses. The id
+        // tiebreak mirrors pruneGhostFrames, yet the two can point at
+        // different rows (LB-A39): this counts a lap in review, as counted()
+        // does, while the prune picks its best among the laps not in review
+        // and leaves review laps' frames alone. So while a faster lap waits in
+        // review, the duel already serves its ghost, and the older best keeps
+        // its own ghost until the review ends.
         return GameLapRecord::query()
             ->counted()
             ->with('user:id,name')
@@ -236,15 +275,9 @@ class LeaderboardService
             ->get(['user_id'])
             ->count();
 
-        $rankedUsers = GameLapRecord::query()
-            ->counted()
-            ->where('track_slug', $trackSlug)
-            ->distinct()
-            ->count('user_id');
-
         return [
             'rank' => $ahead + 1,
-            'ranked_users' => $rankedUsers,
+            'ranked_users' => $this->rankedUsers($trackSlug),
             'leader_ms' => $leaderMs,
             // Отрицателно = гостът е по-бърз от лидера (тогава purple_lap е true).
             'gap_ms' => $leaderMs !== null ? $lapMs - $leaderMs : null,
@@ -290,6 +323,9 @@ class LeaderboardService
             ValidateGameLapJob::dispatch($record->id)->afterCommit();
         }
 
+        // The lap counts from now on: the lobby stops calling its track free.
+        $this->lobby->forgetTracksWithLaps();
+
         $purpleSectors = [];
         $greenSectors = [];
         foreach ($sectorsMs as $i => $ms) {
@@ -308,6 +344,8 @@ class LeaderboardService
             'bests' => $this->bests($trackSlug),
             'user_bests' => $this->userBests($user, $trackSlug),
             'top' => $this->topLaps($trackSlug, $user),
+            // Counted after the insert, so the player is already in it.
+            'total' => $this->rankedUsers($trackSlug),
         ];
     }
 
@@ -330,5 +368,51 @@ class LeaderboardService
             ->count();
 
         return $ahead + 1;
+    }
+
+    /**
+     * The laps a board ranks: counted, on the track, and narrowed the way the
+     * caller asked. topLaps() reads both its rows and their steer classes
+     * through it, so the two always agree on which lap is a player's best.
+     *
+     * @return Builder<GameLapRecord>
+     */
+    private function boardLaps(string $trackSlug, ?Carbon $since, bool $verifiedOnly, bool $excludeReview): Builder
+    {
+        return GameLapRecord::query()
+            ->counted()
+            ->where('game_lap_records.track_slug', $trackSlug)
+            ->when($since !== null, fn (Builder $query) => $query->where('game_lap_records.created_at', '>=', $since))
+            ->when($verifiedOnly, fn (Builder $query) => $query->where('game_lap_records.verify_status', 'verified'))
+            ->when($excludeReview, fn (Builder $query) => $query->notInReview());
+    }
+
+    /**
+     * The steer class of each row's best lap, keyed by user id: one query,
+     * limited to the rows' own (user, time) pairs. Two laps with the same
+     * best time resolve to the newer one, as in ghostOf().
+     *
+     * @param  EloquentCollection<int, GameLapRecord>  $rows
+     * @return array<int, 'digital'|'analog'|null>
+     */
+    private function bestLapSteerClasses(EloquentCollection $rows, string $trackSlug, ?Carbon $since, bool $verifiedOnly, bool $excludeReview): array
+    {
+        if ($rows->isEmpty()) {
+            return [];
+        }
+
+        return $this->boardLaps($trackSlug, $since, $verifiedOnly, $excludeReview)
+            ->where(function (Builder $pairs) use ($rows): void {
+                foreach ($rows as $row) {
+                    $pairs->orWhere(fn (Builder $pair) => $pair
+                        ->where('game_lap_records.user_id', (int) $row->user_id)
+                        ->where('game_lap_records.lap_ms', (int) $row->lap_ms));
+                }
+            })
+            // Ascending ids: pluck keeps the last row per user, the newest.
+            ->orderBy('game_lap_records.id')
+            ->pluck('game_lap_records.steer_class', 'game_lap_records.user_id')
+            ->map(fn (mixed $class): ?string => GameLapRecord::steerClassOf($class))
+            ->all();
     }
 }

@@ -2,6 +2,10 @@
 /**
  * „Продължи с Google" — обикновен <a> (не Inertia Link), защото OAuth
  * redirect-ът напуска SPA-то към accounts.google.com.
+ *
+ * The button creates an account on first use from ANY page (GoogleAuthController
+ * callback), so the 16+ attestation and the Terms/Privacy links live here, not
+ * on one page — the game's „save your lap" path lands on /login, not /register.
  */
 </script>
 
@@ -25,5 +29,13 @@
             </svg>
             Продължи с Google
         </a>
+
+        <!-- New tabs, not Inertia visits: leaving would wipe a half-filled form. -->
+        <p class="mt-3 text-center text-xs text-zinc-500">
+            С вход през Google потвърждаваш, че имаш навършени 16 години и приемаш
+            <a :href="route('terms')" target="_blank" rel="noopener" class="text-zinc-400 underline underline-offset-2 transition hover:text-red-400">Условията за ползване</a>.
+            Как пазим данните ти:
+            <a :href="route('privacy')" target="_blank" rel="noopener" class="text-zinc-400 underline underline-offset-2 transition hover:text-red-400">Политика за поверителност</a>.
+        </p>
     </div>
 </template>

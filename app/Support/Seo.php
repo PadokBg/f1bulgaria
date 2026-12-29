@@ -20,6 +20,9 @@ class Seo
 {
     private ?string $title = null;
 
+    /** og:title / twitter:title when they must differ from <title>. */
+    private ?string $socialTitle = null;
+
     private ?string $description = null;
 
     private ?string $image = null;
@@ -27,6 +30,8 @@ class Seo
     private ?int $imageWidth = null;
 
     private ?int $imageHeight = null;
+
+    private ?string $imageAlt = null;
 
     private string $type = 'website';
 
@@ -54,10 +59,12 @@ class Seo
     public function reset(): void
     {
         $this->title = null;
+        $this->socialTitle = null;
         $this->description = null;
         $this->image = null;
         $this->imageWidth = null;
         $this->imageHeight = null;
+        $this->imageAlt = null;
         $this->type = 'website';
         $this->canonical = null;
         $this->publishedAt = null;
@@ -93,6 +100,19 @@ class Seo
         return $this;
     }
 
+    /**
+     * A separate og:title / twitter:title. Only for pages whose search title
+     * and share title must differ: /game names the sport in <title> because
+     * that is what people search for, while the card in a feed (and any ad
+     * that inherits it) must not put the product next to the series' mark.
+     */
+    public function ogTitle(?string $title): self
+    {
+        $this->socialTitle = $title;
+
+        return $this;
+    }
+
     public function description(?string $description): self
     {
         $this->description = $description !== null
@@ -108,11 +128,12 @@ class Seo
      * файла — грешно обявени 1200x630 върху портретна снимка дава жестоко
      * изрязано изображение, а първият scrape се кешира.
      */
-    public function image(?string $url, ?int $width = null, ?int $height = null): self
+    public function image(?string $url, ?int $width = null, ?int $height = null, ?string $alt = null): self
     {
         $this->image = $url;
         $this->imageWidth = $width;
         $this->imageHeight = $height;
+        $this->imageAlt = $alt;
 
         return $this;
     }
@@ -172,7 +193,16 @@ class Seo
      */
     public function socialTitle(): string
     {
-        return $this->title ?: self::DEFAULT_TITLE;
+        return $this->socialTitle ?: ($this->title ?: self::DEFAULT_TITLE);
+    }
+
+    /**
+     * og:image:alt / twitter:image:alt. Describes the picture when the page
+     * knows what it shows; otherwise the social title, as before.
+     */
+    public function resolvedImageAlt(): string
+    {
+        return $this->imageAlt ?: $this->socialTitle();
     }
 
     public function resolvedDescription(): string

@@ -175,7 +175,8 @@ class NewsController extends Controller
             ->map(fn (Comment $comment) => [
                 'id' => $comment->id,
                 'body' => $comment->body,
-                'author' => $comment->user?->name ?? 'Изтрит профил',
+                // Indexed public pages: „Иван П.", never the full users.name.
+                'author' => $comment->user?->publicName() ?? 'Изтрит профил',
                 'created_at_human' => $comment->created_at->diffForHumans(),
                 'can_delete' => $request->user()?->can('delete', $comment) ?? false,
             ]);

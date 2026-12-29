@@ -8,7 +8,6 @@ use App\Console\Commands\Concerns\SendsBulkMail;
 use App\Mail\RaceResultMail;
 use App\Models\NewsletterSend;
 use App\Models\Race;
-use App\Models\Season;
 use App\Services\Predictions\LeaderboardService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
@@ -24,19 +23,35 @@ use Illuminate\Support\Facades\URL;
  * Изпраща се САМО на подалите прогноза за този кръг. Това не е разпращане, а
  * отговор на собственото им действие — затова и текстът го казва изрично.
  *
- * Зад флаг `features.race_result_mail`: механизмът стои готов, но нищо не
- * тръгва, преди политиката за поверителност да изброи и това писмо.
+ * Зад флаг `features.race_result_mail` (изключен по подразбиране). Политиката
+ * за поверителност изброява писмото от самото начало (StaticPageController,
+ * „писмо след състезанието с точките от твоята прогноза"), така че флагът
+ * пази само от пускане преди деплой на тази версия.
+ *
+ * It only ever writes about the LATEST race, and only while it is fresh. The
+ * first version picked "the latest scored race not mailed yet"; enabled
+ * mid-season with no send history, the 21:30 daily run walked backwards
+ * through the calendar — rounds 14, 13, 12 on three consecutive nights
+ * (20–22.09.2026) — and cost opt-outs. A result mail about a race from weeks
+ * ago is noise, so an older race is never a fallback.
  */
 class RaceResultMailCommand extends Command
 {
     use SendsBulkMail;
+
+    /**
+     * How long after the start a race still gets its result mail. Three
+     * nightly runs are enough to wait out a late results sync or scoring.
+     */
+    private const FRESHNESS_HOURS = 72;
 
     protected $signature = 'f1:race-result-mail
         {--race= : ID на състезание (ръчен пуск)}
         {--force : Праща дори ако вече е пращано за този кръг}
         {--dry-run : Само отчита кой би получил писмо}';
 
-    protected $description = 'Праща на прогнозиралите какво им донесе прогнозата за последния точкуван кръг.';
+    protected $description = 'Праща на прогнозиралите какво им донесе прогнозата за последното състезание (до '
+        .self::FRESHNESS_HOURS.' ч след старта).';
 
     public function handle(LeaderboardService $leaderboard): int
     {
@@ -46,10 +61,17 @@ class RaceResultMailCommand extends Command
             return self::SUCCESS;
         }
 
-        $race = $this->resolveRace();
+        $manualId = filled($this->option('race')) ? (string) $this->option('race') : null;
+        $race = $this->resolveRace($manualId);
+
+        if ($race === null && $manualId !== null) {
+            $this->error("Няма състезание с ID [{$manualId}].");
+
+            return self::FAILURE;
+        }
 
         if ($race === null) {
-            $this->info('Няма точкуван кръг, за който да не е пращано — пропускаме.');
+            $this->info('Няма състезание през последните '.self::FRESHNESS_HOURS.' часа — пропускаме.');
 
             return self::SUCCESS;
         }
@@ -133,28 +155,31 @@ class RaceResultMailCommand extends Command
     }
 
     /**
-     * Кръгът, за който пишем: изрично подаденият, иначе последният ТОЧКУВАН,
-     * за който още не е пращано.
+     * Кръгът, за който пишем: изрично подаденият (ръчен пуск), иначе САМО
+     * последното започнало състезание, и то до FRESHNESS_HOURS след старта.
+     *
+     * Deliberately not "the latest scored" and never "the latest not mailed
+     * yet": if the latest race is not scored yet, the run waits for the next
+     * night; if it was already mailed, or has no predictions, nothing older
+     * is picked up in its place.
      */
-    private function resolveRace(): ?Race
+    private function resolveRace(?string $manualId): ?Race
     {
-        if ($id = $this->option('race')) {
-            return Race::query()->find($id);
+        if ($manualId !== null) {
+            return Race::query()->find($manualId);
         }
 
-        $season = Season::current();
+        $latest = Race::query()
+            ->whereNotNull('race_datetime_utc')
+            ->where('race_datetime_utc', '<', Carbon::now())
+            ->orderByDesc('race_datetime_utc')
+            ->first();
 
-        if ($season === null) {
+        if ($latest === null || $latest->race_datetime_utc->lessThan(Carbon::now()->subHours(self::FRESHNESS_HOURS))) {
             return null;
         }
 
-        return $season->races()
-            ->whereNotNull('race_datetime_utc')
-            ->where('race_datetime_utc', '<', now())
-            ->whereHas('predictions.score')
-            ->orderByDesc('race_datetime_utc')
-            ->get()
-            ->first(fn (Race $race): bool => ! $this->alreadySent($race));
+        return $latest;
     }
 
     private function alreadySent(Race $race): bool

@@ -1,3 +1,24 @@
+<script>
+import { defineComponent } from 'vue';
+
+/**
+ * Renders the page's default slot in a component of its own. The reactive
+ * reads of the page content are then tracked by this boundary's render effect
+ * instead of the layout's, so page state that changes many times a second
+ * (the game's 30 Hz HUD telemetry) no longer re-renders the header, the
+ * mobile menu and the footer on every tick. It adds no DOM element, so the
+ * game's `main > stage` and `layout > header/footer` queries are unchanged.
+ * It must stay a stateful component: a functional one renders inside the
+ * layout's effect and would isolate nothing.
+ */
+const LayoutContent = defineComponent({
+    name: 'PublicLayoutContent',
+    setup(_props, { slots }) {
+        return () => slots.default?.();
+    },
+});
+</script>
+
 <script setup>
 import BadgeAwardToast from '@/Components/Profile/BadgeAwardToast.vue';
 import SurveyPromptCard from '@/Components/Feedback/SurveyPromptCard.vue';
@@ -5,9 +26,12 @@ import FlagIcon from '@/Components/FlagIcon.vue';
 import NewsletterForm from '@/Components/Newsletter/NewsletterForm.vue';
 import { hasRoute } from '@/utils/routes';
 import { Link, usePage } from '@inertiajs/vue3';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const page = usePage();
+// ZiggyVue's route(), the same function the template used to call. On the SSR
+// server it carries that render's config, which the bare global does not.
+const route = inject('route');
 const user = computed(() => page.props.auth?.user);
 const flashSuccess = computed(() => page.props.flash?.success);
 // Картата-подкана за обратна връзка (SurveyPromptService решава кога).
@@ -62,9 +86,52 @@ const liveNow = computed(() => Boolean(page.props.liveNow));
 const visible = (i) => hasRoute(i.route)
     && (!i.feature || features.value[i.feature])
     && (!i.liveOnly || liveNow.value);
-const primary = computed(() => primaryNav.filter(visible));
-const secondary = computed(() => secondaryNav.filter(visible));
+
+/**
+ * The path of a URL without origin, query, hash or trailing slash ("/" for the
+ * root). Ziggy hrefs are absolute and page.url is "/path?query", so both
+ * reduce to the same key.
+ */
+const pathOf = (url) => url
+    .replace(/^[a-z][a-z\d+.-]*:\/\/[^/]*/i, '')
+    .split(/[?#]/, 1)[0]
+    .replace(/\/+$/, '') || '/';
+
+// The active link and every href are worked out once per visit, here, and
+// never in the template. route().current() per link in the template
+// regex-matched the URL against the whole Ziggy route table for each item on
+// every layout render: about a sixth of the phone's main thread while
+// driving. page.url (not window.location) is also what the SSR render sees,
+// so the server marks the same link active as the browser does on hydration.
+// Every nav route is a parameterless GET whose path is unique among GET
+// routes, so a path match equals route().current(name).
+const currentPath = computed(() => pathOf(page.url));
+const withHref = (item) => {
+    const href = route(item.route);
+
+    return { ...item, href, active: pathOf(href) === currentPath.value };
+};
+const hrefs = {
+    home: route('home'),
+    search: route('search'),
+    predictions: hasRoute('predictions.index') ? route('predictions.index') : null,
+    profile: route('profile.edit'),
+    login: route('login'),
+    register: route('register'),
+    privacy: route('privacy'),
+    terms: route('terms'),
+    contact: route('contact'),
+    feedback: hasRoute('feedback') ? route('feedback') : null,
+};
+const searchActive = computed(() => pathOf(hrefs.search) === currentPath.value);
+
+const primary = computed(() => primaryNav.filter(visible).map(withHref));
+const secondary = computed(() => secondaryNav.filter(visible).map(withHref));
 const allItems = computed(() => [...primary.value, ...secondary.value]);
+
+// The game page skips the footer banner photo: on landscape phones its 102 KB
+// webp downloaded in parallel with the car model, on the load's critical path.
+const showBannerPhoto = computed(() => page.component !== 'Game/Index');
 
 // Футърът повтаря навигацията в две тематични колони. Не е украса: това е
 // последното място, където човек, стигнал до дъното на страница, може да
@@ -79,7 +146,7 @@ const footerColumns = computed(() => [
             { label: 'Данни', route: 'racedata.index', feature: 'data_recap' },
             { label: 'На живо', route: 'live', feature: 'live_timing', liveOnly: true },
             { label: 'Формула 2', route: 'f2', feature: 'f2' },
-        ].filter(visible),
+        ].filter(visible).map(withHref),
     },
     {
         heading: 'Енциклопедия',
@@ -92,7 +159,7 @@ const footerColumns = computed(() => [
             { label: 'История', route: 'history', feature: 'history' },
             { label: 'Инженерство', route: 'engineering.index', feature: 'engineering' },
             { label: 'Речник', route: 'terminology' },
-        ].filter(visible),
+        ].filter(visible).map(withHref),
     },
     {
         heading: 'Играй',
@@ -101,7 +168,7 @@ const footerColumns = computed(() => [
             { label: 'Куиз', route: 'quiz', feature: 'quiz' },
             { label: 'Игра', route: 'game', feature: 'game' },
             { label: 'Цолов', route: 'tsolov', feature: 'tsolov' },
-        ].filter(visible),
+        ].filter(visible).map(withHref),
     },
 ].filter((column) => column.items.length > 0));
 
@@ -118,7 +185,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
     <div class="min-h-screen bg-[#0a0a0a] text-zinc-100">
         <header class="sticky top-0 z-30 border-b border-zinc-800/80 bg-black/70 backdrop-blur">
             <nav class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5">
-                <Link :href="route('home')" class="flex items-center font-display text-lg font-black tracking-tight">
+                <Link :href="hrefs.home" class="flex items-center font-display text-lg font-black tracking-tight">
                     <span>Падок</span>
                 </Link>
 
@@ -126,10 +193,10 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                     <Link
                         v-for="item in primary"
                         :key="item.route"
-                        :href="route(item.route)"
+                        :href="item.href"
                         prefetch="hover"
                         class="group flex items-center gap-1 whitespace-nowrap text-[13px] font-medium text-zinc-400 transition duration-200 hover:text-white xl:text-sm"
-                        :class="{ 'text-white': route().current(item.route) }"
+                        :class="{ 'text-white': item.active }"
                     >
                         <span v-if="item.live" class="relative flex h-2 w-2">
                             <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
@@ -155,9 +222,9 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                             <Link
                                 v-for="item in secondary"
                                 :key="item.route"
-                                :href="route(item.route)"
+                                :href="item.href"
                                 class="block rounded-lg px-3 py-2 text-sm text-zinc-300 transition hover:bg-zinc-800/60 hover:text-white"
-                                :class="{ 'text-white': route().current(item.route) }"
+                                :class="{ 'text-white': item.active }"
                                 @click="moreOpen = false"
                             >
                                 {{ item.label }}
@@ -170,10 +237,10 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                     <!-- Иконка, не поле: лентата вече е плътна на lg, а
                          пълната форма живее на /tarsene. -->
                     <Link
-                        :href="route('search')"
+                        :href="hrefs.search"
                         class="text-zinc-400 transition hover:text-white"
                         aria-label="Търсене"
-                        :class="{ 'text-white': route().current('search') }"
+                        :class="{ 'text-white': searchActive }"
                     >
                         <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
@@ -182,15 +249,15 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
 
                     <template v-if="user">
                         <!-- xl: на lg лентата с 8 линка + „Енциклопедия" не побира и този — има го и в /leaderboard. -->
-                        <Link :href="route('predictions.index')" class="hidden text-zinc-400 transition hover:text-white xl:block">
+                        <Link v-if="hrefs.predictions" :href="hrefs.predictions" class="hidden text-zinc-400 transition hover:text-white xl:block">
                             Моите прогнози
                         </Link>
-                        <Link :href="route('profile.edit')" class="max-w-[140px] truncate font-medium text-white">{{ user.name }}</Link>
+                        <Link :href="hrefs.profile" class="max-w-[140px] truncate font-medium text-white">{{ user.name }}</Link>
                     </template>
                     <template v-else>
-                        <Link :href="route('login')" class="text-zinc-400 transition hover:text-white">Вход</Link>
+                        <Link :href="hrefs.login" class="text-zinc-400 transition hover:text-white">Вход</Link>
                         <Link
-                            :href="route('register')"
+                            :href="hrefs.register"
                             class="rounded-md bg-red-600 px-3 py-1.5 font-medium text-white transition duration-200 hover:bg-red-500"
                         >
                             Регистрация
@@ -210,7 +277,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
             <div v-show="mobileOpen" class="border-t border-zinc-800/80 lg:hidden">
                 <div class="mx-auto flex max-w-6xl flex-col divide-y divide-zinc-800/50 px-4 py-1">
                     <Link
-                        :href="route('search')"
+                        :href="hrefs.search"
                         class="flex min-h-[44px] items-center gap-1.5 py-3 text-sm font-medium text-zinc-300 transition hover:text-white"
                         @click="mobileOpen = false"
                     >
@@ -222,7 +289,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                     <Link
                         v-for="item in allItems"
                         :key="item.route"
-                        :href="route(item.route)"
+                        :href="item.href"
                         class="flex min-h-[44px] items-center gap-1.5 py-3 text-sm font-medium text-zinc-300 transition hover:text-white"
                         @click="mobileOpen = false"
                     >
@@ -234,8 +301,8 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                     <!-- „Моите прогнози" е скрито под xl: в горната лента (мястото
                          не стига) — на телефон обаче няма къде другаде да се хване. -->
                     <Link
-                        v-if="user && hasRoute('predictions.index')"
-                        :href="route('predictions.index')"
+                        v-if="user && hrefs.predictions"
+                        :href="hrefs.predictions"
                         class="flex min-h-[44px] items-center gap-1.5 py-3 text-sm font-medium text-zinc-300 transition hover:text-white"
                         @click="mobileOpen = false"
                     >
@@ -255,7 +322,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
 
             <SurveyPromptCard v-if="showSurveyPrompt" class="mb-6" />
 
-            <slot />
+            <LayoutContent><slot /></LayoutContent>
         </main>
 
         <footer class="mt-12 border-t border-zinc-800 py-8 text-center text-sm text-zinc-500">
@@ -263,8 +330,11 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                  без този wrapper колоните и банерът лепнат за ръбовете
                  на екрана на телефон. -->
             <div class="mx-auto max-w-6xl px-4">
-                <section class="relative mb-8 overflow-hidden rounded-2xl py-10 md:py-14">
-                    <picture class="absolute inset-0 z-0">
+                <section
+                    class="relative mb-8 overflow-hidden rounded-2xl py-10 md:py-14"
+                    :class="{ 'border border-zinc-800': !showBannerPhoto }"
+                >
+                    <picture v-if="showBannerPhoto" class="absolute inset-0 z-0">
                         <source media="(max-width: 767px)" srcset="/images/banners/newsletter/newsletter-750x400.webp" type="image/webp" />
                         <source media="(max-width: 767px)" srcset="/images/banners/newsletter/newsletter-750x400.jpg" type="image/jpeg" />
                         <source media="(min-width: 768px)" srcset="/images/banners/newsletter/newsletter-1200x300.webp" type="image/webp" />
@@ -277,8 +347,8 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                         />
                     </picture>
 
-                    <!-- Тъмен градиент за четимост на текста -->
-                    <div class="absolute inset-0 z-10 bg-gradient-to-r from-black/90 via-black/70 to-black/40" />
+                    <!-- Тъмен градиент за четимост на текста върху снимката -->
+                    <div v-if="showBannerPhoto" class="absolute inset-0 z-10 bg-gradient-to-r from-black/90 via-black/70 to-black/40" />
 
                     <div class="relative z-20 mx-auto max-w-4xl px-6 text-left md:px-8">
                         <h3 class="mb-2 font-display text-2xl font-bold text-white md:text-3xl">
@@ -301,7 +371,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                         </h3>
                         <ul class="space-y-2">
                             <li v-for="item in column.items" :key="item.route">
-                                <Link :href="route(item.route)" class="text-sm text-zinc-400 transition hover:text-white">
+                                <Link :href="item.href" class="text-sm text-zinc-400 transition hover:text-white">
                                     {{ item.label }}
                                 </Link>
                             </li>
@@ -354,15 +424,15 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside));
                     </a>
                 </div>
                 <nav class="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-zinc-500">
-                    <Link :href="route('privacy')" class="transition hover:text-zinc-300">Поверителност</Link>
+                    <Link :href="hrefs.privacy" class="transition hover:text-zinc-300">Поверителност</Link>
                     <span class="text-zinc-700" aria-hidden="true">·</span>
-                    <Link :href="route('terms')" class="transition hover:text-zinc-300">Условия за ползване</Link>
+                    <Link :href="hrefs.terms" class="transition hover:text-zinc-300">Условия за ползване</Link>
                     <span class="text-zinc-700" aria-hidden="true">·</span>
-                    <Link :href="route('contact')" class="transition hover:text-zinc-300">Контакт</Link>
+                    <Link :href="hrefs.contact" class="transition hover:text-zinc-300">Контакт</Link>
                     <!-- Само за логнати — формата изисква акаунт, а гост би отскочил в login. -->
-                    <template v-if="user">
+                    <template v-if="user && hrefs.feedback">
                         <span class="text-zinc-700" aria-hidden="true">·</span>
-                        <Link :href="route('feedback')" class="transition hover:text-zinc-300">Обратна връзка</Link>
+                        <Link :href="hrefs.feedback" class="transition hover:text-zinc-300">Обратна връзка</Link>
                     </template>
                 </nav>
             </div>

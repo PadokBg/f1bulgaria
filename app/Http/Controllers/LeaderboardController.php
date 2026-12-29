@@ -23,7 +23,7 @@ class LeaderboardController extends Controller
                 // id-то отваря публичния профил — LeaderboardService вече
                 // връща целия User, така че това е нулева нова заявка.
                 'id' => $row['user']->id,
-                'name' => $row['user']->name,
+                'name' => $row['user']->publicName(),
                 'avatar_path' => $row['user']->avatar_path,
             ])
             : collect();

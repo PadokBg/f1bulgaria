@@ -8,7 +8,7 @@ declare(strict_types=1);
 |--------------------------------------------------------------------------
 |
 | Трасетата се генерират от свободни географски данни, не се моделират:
-|   - осева линия: bacinger/f1-circuits (произход OpenStreetMap, ODbL)
+|   - осева линия: bacinger/f1-circuits (MIT, © Tomislav Bacinger)
 |   - надморска височина: OpenTopoData (mapzen / EU-DEM, Copernicus)
 |   - ориентири: OpenStreetMap през Overpass (ODbL)
 |
@@ -24,18 +24,58 @@ return [
     // Bumping this value starts a fresh competitive season. Historical laps
     // stay in the database, but only records from this simulation version are
     // eligible for leaderboards, profiles, badges and server ghosts.
-    'sim_version' => 3,
+    // v4: forgiving track limits (only a cut that gains time invalidates).
+    'sim_version' => 4,
 
     // Mirrors RACE_VERSION in resources/js/game/race.js (grid, bots, contacts,
     // penalties, overtake mode, finish). Bumping it starts a fresh race
     // leaderboard. v2: DRS replaced by the 2026 overtake mode.
-    'race_version' => 2,
+    // v3: +5 s only for a cut that gains time (SIM v4 track limits).
+    'race_version' => 3,
+
+    // Where a phone's first run starts when the link names no ?track=.
+    'first_run_track' => env('GAME_FIRST_RUN_TRACK', 'red_bull_ring'),
 
     // Mirrors RACE_OPPONENTS / RACE_PENALTY_MS in race.js.
     'race' => [
         'opponents' => 5,
+        // The full race („Пълно", RACE_TOTAL_LAPS in race.js); a Спринт is one lap.
         'total_laps' => 3,
         'penalty_ms' => 5000,
+
+        // Races are ranked per level and format (owner answer 18.10, LB-7):
+        // six boards per track. The level keys and lap counts are the race
+        // trace header's values (race.js RACE_LEVELS); a race without them is
+        // champion · 3, today's race. Both lists are hardest first, and that
+        // order picks the headline board for the promos, the mails and the
+        // Monday wrap: Шампион · Пълно, Шампион · Спринт, Пилот · Пълно …
+        // Новак · Спринт. Formats are lap counts: 3 = Пълно, 1 = Спринт.
+        'levels' => [
+            'champion' => 'Шампион',
+            'pilot' => 'Пилот',
+            'novak' => 'Новак',
+        ],
+        'formats' => [3, 1],
+    ],
+
+    /*
+    |----------------------------------------------------------------------
+    | Anti-cheat review of solo laps (W3.8, owner answer D7-5)
+    |----------------------------------------------------------------------
+    |
+    | A replayed, valid lap goes to verify_status 'review' when it beats the
+    | official ghost file's fastBotMs (the analog autopilot at full pace) by
+    | more than fast_bot_margin_ms, or takes P1 by more than p1_margin_ms.
+    | It counts on the live boards at once; badges, the Monday wrap and the
+    | week winner wait until Йордан approves it in Filament or the hourly
+    | game:review-sweep approves it auto_approve_hours after it was flagged.
+    | Races are not reviewed (they only record steer_class).
+    |
+    */
+    'review' => [
+        'fast_bot_margin_ms' => 1000,
+        'p1_margin_ms' => 2000,
+        'auto_approve_hours' => 48,
     ],
 
     /*
@@ -171,6 +211,22 @@ return [
             'charlie' => 'IKne3meq5aSn9XLyUdCD',
             'adam' => 'pNInz6obpgDQGcFmaJgB',
         ],
+    ],
+
+    /*
+    |----------------------------------------------------------------------
+    | Promotion of the game across the site (GameWeekPromo)
+    |----------------------------------------------------------------------
+    |
+    | desktop_hint — adds „най-добре на компютър" to the teasers, the race
+    | page strip and the mail/Telegram lines. It stays on until the phone
+    | reliability fix (white screen, context loss) is verified on a real
+    | Android device; then set GAME_PROMO_DESKTOP_HINT=false and run
+    | `config:cache` — no deploy needed.
+    |
+    */
+    'promo' => [
+        'desktop_hint' => env('GAME_PROMO_DESKTOP_HINT', true),
     ],
 
 ];

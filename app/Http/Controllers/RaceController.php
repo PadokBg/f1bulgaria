@@ -11,6 +11,7 @@ use App\Models\Prediction;
 use App\Models\PredictionScore;
 use App\Models\Race;
 use App\Services\Circuits\CircuitStatsService;
+use App\Services\Game\GameWeekPromo;
 use App\Services\Predictions\PredictionLockService;
 use App\Services\Races\RaceClassificationProvider;
 use App\Services\Races\RaceNameLocalizer;
@@ -55,6 +56,7 @@ class RaceController extends Controller
         PredictionLockService $lock,
         RaceClassificationProvider $classifications,
         CircuitStatsService $circuits,
+        GameWeekPromo $gamePromo,
     ): Response {
         $race->load([
             'sessions',
@@ -103,6 +105,8 @@ class RaceController extends Controller
             // Позицията в кръга — числото, което прави картичката за споделяне
             // интересна („3-и от 21"), а не просто сбор точки.
             'userRaceRank' => $userRaceRank,
+            // The share image leaves the site, so it carries „Иван П.", not users.name.
+            'sharerName' => $user?->publicName(),
             'drivers' => $drivers,
             'classifications' => $rows,
             // Между два кръга минават 1-3 седмици — най-дългият прозорец в
@@ -114,7 +118,31 @@ class RaceController extends Controller
                 && $race->dataRecap()->whereNotNull('generated_at')->exists(),
             'neighbours' => $this->neighbours($race),
             'otherPredictions' => $isLocked ? $this->otherPredictions($race) : [],
+            'gameTrack' => $this->gameTrack($race, $gamePromo),
         ]);
+    }
+
+    /**
+     * The race page strip and the card after a saved prediction: this circuit
+     * is in the game. null when the game is off or the track is not in it.
+     *
+     * Two links, two `src` values, so the game's attribution can tell the
+     * strip (everyone) from the card (people who just predicted) apart.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function gameTrack(Race $race, GameWeekPromo $gamePromo): ?array
+    {
+        $track = $gamePromo->forTrack($race->jolpica_id, 'race');
+
+        if ($track === null) {
+            return null;
+        }
+
+        return [
+            ...$track,
+            'prediction_url' => $gamePromo->url($track['slug'], ['src' => 'prediction'], false),
+        ];
     }
 
     /**
@@ -206,7 +234,7 @@ class RaceController extends Controller
             ->get()
             ->map(fn (Prediction $p) => [
                 'user_id' => $p->user?->id,
-                'user' => $p->user?->name,
+                'user' => $p->user?->publicName(),
                 'podium' => collect([$p->p1_driver_id, $p->p2_driver_id, $p->p3_driver_id])
                     ->map(fn (?int $id) => $id === null ? null : $names->get($id))
                     ->all(),

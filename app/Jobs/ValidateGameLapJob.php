@@ -13,17 +13,22 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
  * Преиграва записан вход през СЪЩАТА симулация като клиента (Node,
  * scripts/game/validate-lap.mjs) и отбелязва дали времето се възпроизвежда.
  *
- * Толерансът покрива разликите в Math.sin/cos между JS двигателите
- * (Firefox/Safari клиенти срещу V8 на сървъра) — V8→V8 е бит-идентично.
+ * The replay must be bit-exact with the browser: the simulation uses only
+ * + − × / √ and dmath.js, never the engine's Math.sin/cos/tan/atan2, so
+ * Chrome, Firefox, Safari and Node reach the same bits (dmath-selftest.mjs).
+ * A divergence is never a few milliseconds; it is a different run.
  * Инфраструктурен проблем (няма node, счупен скрипт) дава 'error' и
  * обиколката ОСТАВА в класацията: не наказваме играч без доказателство.
+ *
+ * A reproduced lap that looks like a bot (reviewReason()) becomes 'review'
+ * instead of 'verified': on the boards at once, badges and the Monday wrap
+ * only after Йордан's „Одобри“ in Filament or game:review-sweep 48 h later.
  */
 class ValidateGameLapJob implements ShouldQueue
 {
@@ -32,7 +37,11 @@ class ValidateGameLapJob implements ShouldQueue
     use Queueable;
     use SerializesModels;
 
-    /** Позволена разлика между заявено и преиграно време, ms. */
+    /**
+     * Slack between the claimed and the replayed time, ms. An honest client
+     * computes the same ticks, so it matches exactly; the record always
+     * stores the replayed time, so the slack gives a forger nothing.
+     */
     private const TOLERANCE_MS = 120;
 
     public int $timeout = 120;
@@ -113,6 +122,7 @@ class ValidateGameLapJob implements ShouldQueue
                 'record' => $record->id,
                 'sim_version' => $record->sim_version,
             ]);
+            $this->settleTrackRecord($record);
 
             return;
         }
@@ -126,6 +136,7 @@ class ValidateGameLapJob implements ShouldQueue
 
         if ($traceVersion !== $record->sim_version) {
             $record->update(['verify_status' => 'rejected', 'verified_lap_ms' => null]);
+            $this->settleTrackRecord($record);
 
             return;
         }
@@ -134,6 +145,10 @@ class ValidateGameLapJob implements ShouldQueue
             && ($result['valid'] ?? false) === true
             && $replayedMs !== null
             && abs($replayedMs - $record->lap_ms) <= self::TOLERANCE_MS;
+
+        // Informational only (an icon in W5.10), never a verdict: a script
+        // can write ladder bytes as easily as a phone. Kept on every outcome.
+        $steerClass = GameLapRecord::steerClassOf($result['steerClass'] ?? null);
 
         if ($reproduced) {
             // ПРЕИГРАНОТО време е авторитетното — иначе толерансът е безплатен
@@ -146,8 +161,19 @@ class ValidateGameLapJob implements ShouldQueue
                 ? $result['frames']
                 : null;
 
+            // Before the update: the P1 rule compares with the board as it
+            // stood without this lap.
+            $reviewReason = $this->reviewReason($record, $replayedMs);
+
+            // A lap already in review that is validated again (the job
+            // dispatched once more by hand) keeps its first flag: the 48 h
+            // until game:review-sweep never start over (LB-A33).
+            $flaggedAt = $record->verify_status === 'review' && $record->flagged_at !== null
+                ? $record->flagged_at
+                : now();
+
             $record->update([
-                'verify_status' => 'verified',
+                'verify_status' => $reviewReason === null ? 'verified' : 'review',
                 'verified_lap_ms' => $replayedMs,
                 'lap_ms' => $replayedMs,
                 'sector1_ms' => is_numeric($sectors[0] ?? null) ? (int) $sectors[0] : $record->sector1_ms,
@@ -155,9 +181,28 @@ class ValidateGameLapJob implements ShouldQueue
                 'sector3_ms' => is_numeric($sectors[2] ?? null) ? (int) $sectors[2] : $record->sector3_ms,
                 'ghost_frames' => $frames,
                 'lap_ticks' => is_numeric($result['lapTicks'] ?? null) ? (int) $result['lapTicks'] : null,
+                'steer_class' => $steerClass,
+                'review_reason' => $reviewReason,
+                'flagged_at' => $reviewReason === null ? null : $flaggedAt,
             ]);
 
-            $this->pruneGhostFrames($record);
+            // A lap in review keeps its ghost (it is on the boards at once),
+            // and so does the player's previous best until the review decides
+            // (LB-A39): a lap rejected by mistake must not cost them that one.
+            GameLapRecord::pruneGhostFrames($record->user_id, $record->track_slug);
+
+            if ($reviewReason !== null) {
+                Log::notice('game: обиколка за преглед', [
+                    'record' => $record->id,
+                    'user' => $record->user_id,
+                    'track' => $record->track_slug,
+                    'lap_ms' => $replayedMs,
+                    'reason' => $reviewReason,
+                ]);
+
+                // Badges wait for „Одобри“ or game:review-sweep (W3.8).
+                return;
+            }
 
             // Значките — чак СЛЕД потвърждението (отхвърлена обиколка не бива
             // да е раздала значки). Провал тук не проваля валидацията.
@@ -176,6 +221,7 @@ class ValidateGameLapJob implements ShouldQueue
         $record->update([
             'verify_status' => 'rejected',
             'verified_lap_ms' => $replayedMs,
+            'steer_class' => $steerClass,
         ]);
 
         if (! $reproduced) {
@@ -186,39 +232,91 @@ class ValidateGameLapJob implements ShouldQueue
                 'status' => $status,
             ]);
         }
+
+        $this->settleTrackRecord($record);
     }
 
     /**
-     * Кадрите на духа се пазят само за НАЙ-ДОБРАТА обиколка на потребителя на
-     * пистата — всяка друга е мъртво тегло от ~90 KB. Дуелът от класацията
-     * винаги сочи най-бързия наличен дух.
+     * A lap the replay rejects counted while it was pending, so it may have
+     * held the track record against a slower lap verified in the meantime
+     * (seconds normally, days when the worker was down): the lap that holds
+     * the record now gets its badge. A failure here leaves the verdict alone.
      */
-    private function pruneGhostFrames(GameLapRecord $record): void
+    private function settleTrackRecord(GameLapRecord $record): void
     {
-        // Заключваме редовете: изборът на „най-добрата" и изтриването на
-        // останалите трябва да са една атомарна стъпка (WithoutOverlapping
-        // пази между два worker-а, транзакцията — при всичко останало).
-        DB::transaction(function () use ($record): void {
-            $best = GameLapRecord::query()
-                ->counted()
-                ->where('user_id', $record->user_id)
-                ->where('track_slug', $record->track_slug)
-                ->whereNotNull('ghost_frames')
-                ->lockForUpdate()
-                ->orderBy('lap_ms')
-                ->orderByDesc('id')
-                ->first(['id']);
+        try {
+            app(BadgeService::class)->awardTrackRecordHolders($record->track_slug);
+        } catch (\Throwable $e) {
+            Log::warning('game: рекордът след отхвърлено преиграване гръмна', [
+                'record' => $record->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
 
-            if ($best === null) {
-                return;
-            }
+    /**
+     * Why an honestly replayed lap still goes to review, or null (W3.8, owner
+     * answer D7-5). The replay proves the trace drives that lap, not that a
+     * human drove it: a bot's trace replays as well as anyone's. Two signs
+     * a human rarely gives, both against server-side numbers the client
+     * cannot touch:
+     *
+     *  - fast_bot: faster than the official ghost file's fastBotMs (the
+     *    analog autopilot at full pace, written by build-ghosts) by more
+     *    than the margin. Skipped while the ghost has no fastBotMs.
+     *  - p1_margin: faster than every other player's best on the track by
+     *    more than the margin. Skipped on a board with nobody else on it.
+     *
+     * Review is not a penalty: the lap counts on the boards at once.
+     */
+    private function reviewReason(GameLapRecord $record, int $lapMs): ?string
+    {
+        $fastBotMs = $this->fastBotMs($record->track_slug);
 
-            GameLapRecord::query()
-                ->where('user_id', $record->user_id)
-                ->where('track_slug', $record->track_slug)
-                ->where('id', '!=', $best->id)
-                ->whereNotNull('ghost_frames')
-                ->update(['ghost_frames' => null]);
-        });
+        if ($fastBotMs !== null && $lapMs < $fastBotMs - (int) config('game.review.fast_bot_margin_ms', 1000)) {
+            return 'fast_bot';
+        }
+
+        $othersBest = GameLapRecord::query()
+            ->counted()
+            ->where('track_slug', $record->track_slug)
+            ->where('user_id', '!=', $record->user_id)
+            ->min('lap_ms');
+
+        if ($othersBest !== null && $lapMs < (int) $othersBest - (int) config('game.review.p1_margin_ms', 2000)) {
+            return 'p1_margin';
+        }
+
+        return null;
+    }
+
+    /**
+     * fastBotMs from public/game-ghosts/{slug}.json (C3), only from a ghost
+     * built for this SIM_VERSION: another simulation's bot is no measure.
+     */
+    private function fastBotMs(string $trackSlug): ?int
+    {
+        $path = public_path("game-ghosts/{$trackSlug}.json");
+
+        if (! is_file($path)) {
+            return null;
+        }
+
+        try {
+            $ghost = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+
+        if (
+            ! is_array($ghost)
+            || (int) ($ghost['v'] ?? 0) !== (int) config('game.sim_version', 3)
+            || ! is_numeric($ghost['fastBotMs'] ?? null)
+            || (int) $ghost['fastBotMs'] <= 0
+        ) {
+            return null;
+        }
+
+        return (int) $ghost['fastBotMs'];
     }
 }

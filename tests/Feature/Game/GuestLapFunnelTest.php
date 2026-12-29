@@ -135,6 +135,7 @@ it('връща новорегистрирания там, откъдето е т
         'email' => 'nov@padok.bg',
         'password' => 'parola-dostatychno-dylga',
         'password_confirmation' => 'parola-dostatychno-dylga',
+        'age_confirmed' => '1',
     ])->assertRedirect('/game/save-lap');
 
     $this->assertAuthenticated();
@@ -146,6 +147,7 @@ it('праща новорегистрирания при прогнозите к
         'email' => 'drug@padok.bg',
         'password' => 'parola-dostatychno-dylga',
         'password_confirmation' => 'parola-dostatychno-dylga',
+        'age_confirmed' => '1',
     ])->assertRedirect();
 
     $this->assertAuthenticated();

@@ -30,9 +30,11 @@ return [
     'live_predictions' => env('FEATURE_LIVE_PREDICTIONS', false),
 
     // Писмото след кръга до подалите прогноза (f1:race-result-mail).
-    // ИЗКЛЮЧЕНО по подразбиране нарочно: включи го чак когато политиката за
-    // поверителност изброи и това писмо в списъка. Командата отказва да прати
-    // при изключен флаг, а `--dry-run` работи и без него.
+    // ИЗКЛЮЧЕНО по подразбиране нарочно. Политиката вече изброява писмото
+    // (20.09.2026); флагът пази от първата версия, която пращаше стари кръгове
+    // назад по календара — включи го след деплой на поправката (само
+    // последното състезание, до 72 ч). Командата отказва да прати при
+    // изключен флаг, а `--dry-run` работи и без него.
     'race_result_mail' => env('FEATURE_RACE_RESULT_MAIL', false),
     'this_day' => env('FEATURE_THIS_DAY', false),
     'quiz' => env('FEATURE_QUIZ', false),
@@ -41,6 +43,12 @@ return [
     // Камерата от кокпита в играта (с живия волан). Изключена → виждат я само
     // админите, за да се пробва на прод; включена → всички.
     'game_cockpit' => env('FEATURE_GAME_COCKPIT', false),
+
+    // The game's new graphics (ultra wave: asphalt maps, the road's motion
+    // filter, flicker-safe foliage, rival back faces). Off → admins only (a
+    // week's soak on production, then phone telemetry); on → everyone. Off
+    // keeps phones rendering exactly as before.
+    'game_visuals_v2' => env('FEATURE_GAME_VISUALS_V2', false),
 
     // „Данни“ (/danni) — рекапът след всяко състезание от OpenF1, със
     // собствени графики. Виж App\Services\RaceData.

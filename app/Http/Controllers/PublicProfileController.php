@@ -38,7 +38,10 @@ class PublicProfileController extends Controller
 
         return Inertia::render('Profile/Show', [
             'profile' => [
-                'name' => $user->name,
+                // Every board links here, so the full users.name would sit one
+                // click away from each „Иван П." row (owner decision 23.09).
+                // The full name stays on the owner's own /profile edit page.
+                'name' => $user->publicName(),
                 'bio' => $user->bio,
                 'avatar_path' => $user->avatar_path,
                 'favorite_driver' => $user->favoriteDriver

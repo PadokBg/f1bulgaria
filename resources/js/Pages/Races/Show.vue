@@ -5,9 +5,11 @@ import ScoringRules from '@/Components/Predictions/ScoringRules.vue';
 import SharePredictionButton from '@/Components/Predictions/SharePredictionButton.vue';
 import PredictionForm from '@/Components/PredictionForm.vue';
 import OtherPredictions from '@/Components/Races/OtherPredictions.vue';
+import GameTrackStrip from '@/Components/Races/GameTrackStrip.vue';
 import RacePreview from '@/Components/Races/RacePreview.vue';
 import TableShell from '@/Components/UI/TableShell.vue';
 import PublicLayout from '@/Layouts/PublicLayout.vue';
+import { formatGameMs } from '@/utils/gameTime';
 import { hasRoute } from '@/utils/routes';
 import { Link, usePage } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
@@ -30,6 +32,10 @@ const props = defineProps({
     userRaceRank: { type: Object, default: null },
     // Има ли готов анализ на данните за този кръг (страницата му е /danni/{race}).
     hasDataRecap: { type: Boolean, default: false },
+    // The circuit is in the game (GameWeekPromo::forTrack + prediction_url); null otherwise.
+    gameTrack: { type: Object, default: null },
+    // „Иван П." for the share image (it leaves the site); null for a guest.
+    sharerName: { type: String, default: null },
 });
 
 const user = computed(() => usePage().props.auth?.user);
@@ -37,7 +43,7 @@ const features = computed(() => usePage().props.features ?? {});
 
 // По подразбиране последната проведена сесия — състезанието, ако го има,
 // иначе квалификацията. Тя е причината човек да отвори страницата.
-const selected = ref(props.classifications.at(-1)?.type ?? null);
+const selected = ref(props.classifications[props.classifications.length - 1]?.type ?? null);
 
 const active = computed(
     () => props.classifications.find((c) => c.type === selected.value) ?? null,
@@ -69,6 +75,13 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
                         </li>
                     </ul>
                 </section>
+
+                <!-- The circuit is in the game: an internal link from the page
+                     that gets the most views in a race week (src=race). -->
+                <GameTrackStrip v-if="gameTrack" :track="gameTrack" :href="gameTrack.url">
+                    🎮 Тази писта я има в играта, построена по карта, с истинските ѝ завои.
+                    Карай {{ gameTrack.name }} в браузъра, без инсталация.
+                </GameTrackStrip>
 
                 <RacePreview v-if="preview" :preview="preview" :circuit="race.circuit" />
 
@@ -202,7 +215,7 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
                     <SharePredictionButton
                         v-if="user"
                         :race-name="race.name_bg ?? race.name"
-                        :user-name="user.name"
+                        :user-name="sharerName ?? user.name"
                         :points="userPrediction.points ?? 0"
                         :breakdown="userPrediction.breakdown"
                         :rank="userRaceRank"
@@ -223,13 +236,37 @@ const showsTime = computed(() => active.value?.rows.some((r) => r.time));
                     </p>
                 </template>
 
-                <PredictionForm
-                    v-else
-                    :race-id="race.id"
-                    :drivers="drivers"
-                    :prediction="userPrediction"
-                    :locked="locked"
-                />
+                <template v-else>
+                    <PredictionForm
+                        :race-id="race.id"
+                        :drivers="drivers"
+                        :prediction="userPrediction"
+                        :locked="locked"
+                    />
+
+                    <!-- After a saved prediction, while the round is still open:
+                         the bridge between predictors and game players, two
+                         groups that barely overlap (src=prediction). -->
+                    <div
+                        v-if="userPrediction && gameTrack"
+                        class="mt-5 rounded-lg border border-zinc-800 bg-black/40 p-4 text-sm"
+                    >
+                        <p class="font-semibold text-white">✓ Прогнозата ти е записана.</p>
+                        <p class="mt-1 text-zinc-400">
+                            Докато чакаш квалификацията: колко бързо минаваш {{ gameTrack.name }}?
+                            <template v-if="gameTrack.target_ms">
+                                Цел: <span class="font-mono tabular-nums text-zinc-200">{{ formatGameMs(gameTrack.target_ms) }}</span>.
+                            </template>
+                        </p>
+                        <p v-if="gameTrack.desktop_hint" class="mt-1 text-xs text-zinc-500 md:hidden">Най-добре на компютър.</p>
+                        <Link
+                            :href="gameTrack.prediction_url"
+                            class="mt-3 block rounded-lg border border-red-600/60 px-4 py-2 text-center font-semibold text-red-400 transition hover:bg-red-600 hover:text-white"
+                        >
+                            Карай {{ gameTrack.name }} →
+                        </Link>
+                    </div>
+                </template>
 
                 <!-- Правилата стоят до формата и до разбивката: точно там човек
                      се чуди колко носи всеки избор. -->

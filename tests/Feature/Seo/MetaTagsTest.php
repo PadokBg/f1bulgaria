@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use App\Enums\NewsStatus;
+use App\Models\GameLapRecord;
 use App\Models\TeamNewsItem;
+use App\Models\User;
 use App\Support\Seo;
 
 /**
@@ -100,6 +102,21 @@ it('първоначалният HTML съдържа noscript навигация
         ->and($html)->toContain('href="'.route('news.index').'"');
 });
 
+it('noscript навигацията води към играта само когато тя е включена', function (bool $gameEnabled) {
+    config(['features.game' => $gameEnabled]);
+
+    $html = $this->get('/')->assertOk()->getContent();
+
+    // Само в noscript блока: data-page JSON-ът също може да носи /game линкове.
+    preg_match('#<noscript>(.*?)</noscript>#s', $html, $noscript);
+
+    expect($noscript[1] ?? '')->toContain('<nav>')
+        ->and(str_contains($noscript[1] ?? '', '<a href="'.route('game').'">Игра</a>'))->toBe($gameEnabled);
+})->with([
+    'включена' => [true],
+    'изключена' => [false],
+]);
+
 it('нулира SEO състоянието между заявките (scoped singleton не изтича)', function () {
     $item = publishedArticle();
 
@@ -113,6 +130,22 @@ it('нулира SEO състоянието между заявките (scoped 
         ->and($html)->not->toContain($item->slug)
         ->and($html)->not->toContain('NewsArticle')
         ->and($html)->not->toContain('article:published_time');
+});
+
+it('превюто на писта от играта (картинка, заглавие, съперник) не изтича в следващата страница', function () {
+    config(['features.game' => true]);
+    $rival = User::factory()->create(['name' => 'Иван Петров']);
+    GameLapRecord::factory()->for($rival)->create(['track_slug' => 'monza', 'lap_ms' => 81234]);
+
+    $game = $this->get("/game?track=monza&rival={$rival->id}")->assertOk()->getContent();
+    $html = $this->get('/calendar')->assertOk()->getContent();
+
+    expect($game)->toContain('property="og:title" content="Карай Монца в браузъра"')
+        ->and($game)->toContain('Иван П. кара Монца за 1:21.234')
+        ->and($html)->toContain('property="og:title" content="Календар на Формула 1"')
+        ->and($html)->toContain('name="description" content="'.config('seo.calendar.description').'"')
+        ->and($html)->not->toContain('og-game')
+        ->and($html)->not->toContain('Иван П.');
 });
 
 it('заглавието не носи inertia атрибут — клиентът не бива да го трие', function () {

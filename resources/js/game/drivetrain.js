@@ -29,22 +29,43 @@ export const REDLINE = 15000;
 export const SHIFT_RPM = 12200;
 
 /** Обороти на празен ход (F1 върти високо). */
-const IDLE = 4000;
+export const IDLE = 4000;
 
 /**
  * Прагове за автоматична смяна (хистерезис между тях спира трептенето).
  * Спрямо [IDLE, SHIFT_RPM] са на същите дялове като старите 14 600/8 500
  * спрямо [IDLE, 15 000] — смените стават при същите скорости, сменя се
- * само мащабът на оборотите.
+ * само мащабът на оборотите. UPSHIFT is exported for presentation only (the
+ * wheel's shift lights fill up to it); the simulation never imports this file.
  */
-const UPSHIFT = 11900;
-const DOWNSHIFT = 7350;
+export const UPSHIFT = 11900;
+
+/**
+ * The automatic box's downshifts (W7.5; owner decisions D4 and W7-D9).
+ *
+ * - BRAKING_DOWNSHIFT: while the speed falls, step down as soon as the lower
+ *   gear would turn at most this many rpm, so the gear fits the speed through
+ *   a braking zone: 7th below 205 km/h, 6th below 171, 3rd below 84. 0 brings
+ *   the box before W7 back, its shift-light echo included (cockpitActions.js).
+ *   The upshift's 11,900 is far enough above it that the box cannot hunt.
+ *   carEffects.js gates the exhaust flame above BRAKING_DOWNSHIFT / SHIFT_RPM:
+ *   raise the two together.
+ * - DOWNSHIFT_GAP: seconds between two such steps; UPSHIFT_SETTLE: seconds
+ *   after an upshift before the next one, so a tap on the brake does not undo it.
+ * - DOWNSHIFT: below this many rpm the box steps down at once, whatever the
+ *   speed does. The only rule before W7, which held 8th from 330 to 140 km/h.
+ */
+export const BRAKING_DOWNSHIFT = 10000;
+const DOWNSHIFT_GAP = 0.12;
+const UPSHIFT_SETTLE = 0.3;
+export const DOWNSHIFT = 7350;
 
 /**
  * Скорост (m/s), при която всяка предавка стига SHIFT_RPM. 8-ма опира
  * максималната скорост на болида (~92 m/s ≈ 331 km/h). Прогресията е плавна.
+ * Exported (frozen) for the cockpit's shift-point estimate, shiftEta().
  */
-const GEAR_TOP = [15, 23, 32, 42, 53, 65, 78, 95];
+export const GEAR_TOP = Object.freeze([15, 23, 32, 42, 53, 65, 78, 95]);
 
 /**
  * Козметика на visualRpm. Качване: ignition cut държи оборотите 50 ms и
@@ -57,7 +78,8 @@ const UPSHIFT_HOLD = 0.05;
 const UPSHIFT_EASE = 0.08;
 const DOWNSHIFT_BLIP = 900;
 const DOWNSHIFT_BLIP_TIME = 0.1;
-const CLUTCH_SPEED = 8;
+/** Below this speed (m/s) the launch clutch slips; exported for the cockpit's clutch fingers. */
+export const CLUTCH_SPEED = 8;
 const CLUTCH_THROTTLE_SHARE = 0.55;
 const LIMITER_BOUNCE = 260;
 const LIMITER_BOUNCE_RATE = 75;
@@ -73,8 +95,8 @@ const VISUAL_TAU = 0.03;
  * @property {boolean} limiter    ръчна + опрян лимитер + газ (звукът „бие")
  * @property {number} shifted     изход за кадъра: 1 = качи, -1 = свали, 0 = без смяна
  * @property {number} pendingShift ръчна смяна (W/S) между два кадъра, чака updateDrivetrain
- * @property {number} shiftKind   0 = няма, 1 = качване, -1 = сваляне (тече envelope)
- * @property {number} shiftTimer  секунди от началото на envelope-а
+ * @property {number} shiftKind   the last shift: 1 up, -1 down, 0 none yet
+ * @property {number} shiftTimer  seconds since it
  * @property {number} shiftFrom   visualRpm в момента на смяната
  * @property {number} time        натрупано време за отскока в лимитера
  */
@@ -143,12 +165,44 @@ function rpmFor(speed, gear) {
 }
 
 /**
+ * Seconds until the automatic box's next upshift at a constant `accel`, for
+ * the cockpit's shift-light flash (living cockpit D): the speed at which the
+ * current gear reaches UPSHIFT, minus the speed now, over the acceleration.
+ * -1 when no upshift is coming: the manual box (the player shifts), reverse,
+ * top gear, or not accelerating (accel ≤ 0.5 m/s²). Pass a smoothed
+ * acceleration (Game's gLong): frame-differenced speed alternates between 0
+ * and 2a. Pure and allocation-free; read-only on `train`.
+ *
+ * @param {Drivetrain} train
+ * @param {number} speed  Forward speed, m/s
+ * @param {number} accel  Longitudinal acceleration, m/s²
+ * @returns {number} Seconds (≥ 0), or -1
+ */
+export function shiftEta(train, speed, accel) {
+    if (!train || train.manual === true || train.reverse === true) {
+        return -1;
+    }
+    const gear = train.gear;
+    if (!Number.isInteger(gear) || gear < 1 || gear >= GEAR_TOP.length) {
+        return -1;
+    }
+    if (!(accel > 0.5) || !Number.isFinite(accel) || !Number.isFinite(speed) || speed < 0) {
+        return -1;
+    }
+    const upshiftSpeed = (GEAR_TOP[gear - 1] * (UPSHIFT - IDLE)) / (SHIFT_RPM - IDLE);
+
+    // Past the point means the shift lands this frame (updateDrivetrain has
+    // not run yet): due now.
+    return Math.max(0, (upshiftSpeed - speed) / accel);
+}
+
+/**
  * Обновява оборотите + предавката от скоростта и газта. Мутира `train`.
  *
  * @param {Drivetrain} train
  * @param {number} vForward  надлъжна скорост, m/s (< 0 = заден ход)
  * @param {number} throttle  [0, 1]
- * @param {number} [elapsed] секунди от предния кадър (само за visualRpm)
+ * @param {number} [elapsed] seconds since the last frame (for visualRpm and the pause between two downshifts)
  * @returns {Drivetrain}
  */
 export function updateDrivetrain(train, vForward, throttle, elapsed = 1 / 60) {
@@ -185,7 +239,7 @@ export function updateDrivetrain(train, vForward, throttle, elapsed = 1 / 60) {
 }
 
 /**
- * Геометричните обороти и предавката — непроменена логика.
+ * Геометричните обороти и предавката.
  *
  * @param {Drivetrain} train
  * @param {number} vForward
@@ -229,22 +283,33 @@ function updateGeometric(train, vForward, throttle) {
         return;
     }
 
-    let rpm = rpmFor(speed, train.gear);
+    // Braking is a falling speed: the gear is still the last update's, so its
+    // revs fell. No rate is asked for, because some callers pass no frame time.
+    // One gear at a time, DOWNSHIFT_GAP apart; two or more due at once are no
+    // braking but a jump of the speed (a replay seek, a wall): take them all.
+    const braking = rpmFor(speed, train.gear) < train.rpm;
+    let due = train.gear;
+    while (braking && due > 1 && rpmFor(speed, due - 1) <= BRAKING_DOWNSHIFT) {
+        due--;
+    }
+    if (due < train.gear - 1 || train.shiftTimer >= (train.shiftKind > 0 ? UPSHIFT_SETTLE : DOWNSHIFT_GAP)) {
+        train.gear = due;
+    }
 
     // Пълно догонване в едно извикване (while, не if): при връщането на пистата
     // скоростта скача рязко (телепорт до release speed за една стъпка). Една
     // смяна на кадър оставяше оборотите забити в червено, а предавката
     // „проблясваше" 1→2→3… няколко кадъра, докато настигне.
-    while (rpm > UPSHIFT && train.gear < 8) {
+    // No running rpm in a variable: V8 keeps these rare calls out of line, and
+    // a number merged with such a call's result is boxed on the heap each frame.
+    while (rpmFor(speed, train.gear) > UPSHIFT && train.gear < 8) {
         train.gear++;
-        rpm = rpmFor(speed, train.gear);
     }
-    while (rpm < DOWNSHIFT && train.gear > 1) {
+    while (rpmFor(speed, train.gear) < DOWNSHIFT && train.gear > 1) {
         train.gear--;
-        rpm = rpmFor(speed, train.gear);
     }
 
-    train.rpm = clamp(rpm, IDLE, REDLINE);
+    train.rpm = clamp(rpmFor(speed, train.gear), IDLE, REDLINE);
 }
 
 /**
@@ -277,23 +342,16 @@ function updateVisual(train, vForward, throttle, elapsed) {
         target = REDLINE - (LIMITER_BOUNCE * (1 + Math.sin(train.time * LIMITER_BOUNCE_RATE))) / 2;
     }
 
+    train.shiftTimer += elapsed;
     if (train.shiftKind === 1) {
-        train.shiftTimer += elapsed;
         if (train.shiftTimer < UPSHIFT_HOLD) {
             target = train.shiftFrom;
         } else if (train.shiftTimer < UPSHIFT_HOLD + UPSHIFT_EASE) {
             const k = smoothstep((train.shiftTimer - UPSHIFT_HOLD) / UPSHIFT_EASE);
             target = train.shiftFrom + (target - train.shiftFrom) * k;
-        } else {
-            train.shiftKind = 0;
         }
-    } else if (train.shiftKind === -1) {
-        train.shiftTimer += elapsed;
-        if (train.shiftTimer < DOWNSHIFT_BLIP_TIME) {
-            target += DOWNSHIFT_BLIP * Math.sin((train.shiftTimer / DOWNSHIFT_BLIP_TIME) * Math.PI);
-        } else {
-            train.shiftKind = 0;
-        }
+    } else if (train.shiftKind === -1 && train.shiftTimer < DOWNSHIFT_BLIP_TIME) {
+        target += DOWNSHIFT_BLIP * Math.sin((train.shiftTimer / DOWNSHIFT_BLIP_TIME) * Math.PI);
     }
 
     target = clamp(target, IDLE, REDLINE);
@@ -321,5 +379,5 @@ function smoothstep(k) {
  * @returns {number}
  */
 function clamp(v, min, max) {
-    return v < min ? min : v > max ? max : v;
+    return Math.min(Math.max(v, min), max);
 }

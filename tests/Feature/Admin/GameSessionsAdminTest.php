@@ -125,6 +125,19 @@ it('брои филтрираните карания с отделни знам�
     $widget->assertSee('50% от подробните карания');
 });
 
+it('показва вградения браузър в контекста на карането', function (string $inApp, string $label) {
+    $session = GameSession::factory()->tracked()->create(['context' => ['in_app' => $inApp]]);
+
+    $values = collect(GameSessionPresentation::context($session))->pluck('value', 'label')->all();
+
+    expect($values)->toMatchArray(['Вграден браузър' => $label]);
+})->with([
+    'instagram' => ['instagram', 'Instagram'],
+    'messenger' => ['messenger', 'Messenger'],
+    'telegram' => ['telegram', 'Telegram'],
+    'none' => ['none', 'Няма (обикновен браузър)'],
+]);
+
 it('показва безопасно празна статистика', function () {
     Livewire::test(GameSessionsOverview::class)->assertOk()->assertSee('Все още няма подробни карания')->assertSee('Няма данни');
 });

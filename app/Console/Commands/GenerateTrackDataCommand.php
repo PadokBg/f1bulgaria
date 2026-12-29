@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Services\Game\CircuitGeoJson;
+use App\Services\Game\CircuitProjection;
 use App\Services\Game\ElevationProfile;
-use App\Services\Game\LandmarkBuilder;
+use App\Services\Game\TrackFileLandmarks;
+use App\Services\Game\TrackLandmarks;
 use Illuminate\Console\Command;
 
 /**
@@ -34,20 +36,12 @@ class GenerateTrackDataCommand extends Command
 
     protected $description = 'Генерира метрични JSON данни за пистите, ползвани от 3D играта.';
 
-    /** Среден радиус на Земята (WGS84), метри. */
-    private const EARTH_RADIUS = 6371008.8;
-
-    /**
-     * Centripetal Catmull-Rom. α=0.5 е задължително при GPS данни: uniform
-     * (α=0) прави примки и cusps там, където точките са неравномерно гъсти,
-     * а в OSM трасетата завоите са далеч по-плътни от правите.
-     */
-    private const ALPHA = 0.5;
-
     public function __construct(
         private readonly CircuitGeoJson $geoJson,
+        private readonly CircuitProjection $projection,
         private readonly ElevationProfile $elevation,
-        private readonly LandmarkBuilder $landmarks,
+        private readonly TrackLandmarks $landmarks,
+        private readonly TrackFileLandmarks $files,
     ) {
         parent::__construct();
     }
@@ -95,10 +89,13 @@ class GenerateTrackDataCommand extends Command
             $feature = $features[$config['feature']];
             $track = $this->buildTrack($slug, $feature, $config, $spacing);
 
-            file_put_contents(
-                "{$output}/{$slug}.json",
-                json_encode($track, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
-            );
+            $contents = json_encode($track, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            $withFreeGround = $this->files->withFreeGround($contents, $track['landmarks'], $slug);
+            file_put_contents("{$output}/{$slug}.json", $withFreeGround ?? $contents);
+
+            if (isset($track['landmarks']['near']) && $withFreeGround === null) {
+                $this->warn("{$slug}: без таблица на свободната земя — node scripts/game/near-selftest.mjs --write-rooms, после game:build-landmarks");
+            }
 
             $stated = (float) ($feature['properties']['length'] ?? 0);
             $drift = $stated > 0 ? abs($track['length'] - $stated) / $stated * 100 : 0;
@@ -189,9 +186,9 @@ class GenerateTrackDataCommand extends Command
             $this->geoJson->longestLine($feature['geometry'])
         );
 
-        $project = $this->projectionFor($coords);
-        $projected = $this->projectToMetres($coords, $project);
-        $resampled = $this->resample($projected, $spacing);
+        $project = $this->projection->projectionFor($coords);
+        $projected = $this->projection->projectToMetres($coords, $project);
+        $resampled = $this->projection->resample($projected, $spacing);
 
         $heights = $this->heightsFor($slug, $config, $projected, count($resampled));
 
@@ -200,12 +197,13 @@ class GenerateTrackDataCommand extends Command
             $points[] = [$point[0], $heights[$i] ?? 0.0, $point[1]];
         }
 
-        $points = $this->applyStartOffset($points, (float) ($config['start_offset'] ?? 0), $spacing);
+        $start = $this->projection->startRow(count($points), (float) ($config['start_offset'] ?? 0), $spacing);
+        $points = [...array_slice($points, $start), ...array_slice($points, 0, $start)];
 
         $ys = array_column($points, 1);
         $range = $ys === [] ? 0.0 : max($ys) - min($ys);
 
-        $landmarks = $this->landmarksFor($slug, $resampled, $project);
+        $landmarks = $this->landmarksFor($slug, $resampled, $project, $config, $spacing);
 
         return [
             'slug' => $slug,
@@ -373,218 +371,22 @@ class GenerateTrackDataCommand extends Command
     }
 
     /**
-     * Локална равнинна проекция (equirectangular около центъра на пистата).
-     *
-     * За обект от няколко километра изкривяването е под 0.5% — проверено
-     * срещу обявените дължини на пистите.
-     *
-     * Връща функция, а не резултат, защото ориентирите трябва да минат през
-     * ТОЧНО СЪЩАТА проекция като трасето. Различен център означава трибуни на
-     * стотици метри от пистата.
-     *
-     * @param  array<int, array<int, float>>  $coords  [lon, lat]
-     * @return callable(float, float): array{0: float, 1: float}
-     */
-    private function projectionFor(array $coords): callable
-    {
-        $lats = array_map(fn (array $c): float => (float) $c[1], $coords);
-        $lons = array_map(fn (array $c): float => (float) $c[0], $coords);
-        $lat0 = (min($lats) + max($lats)) / 2;
-        $lon0 = (min($lons) + max($lons)) / 2;
-        $k = cos(deg2rad($lat0));
-
-        $rad = M_PI / 180 * self::EARTH_RADIUS;
-
-        return static fn (float $lon, float $lat): array => [
-            ($lon - $lon0) * $k * $rad,
-            ($lat - $lat0) * $rad,
-        ];
-    }
-
-    /**
-     * @param  array<int, array<int, float>>  $coords  [lon, lat]
-     * @return array<int, array<int, float>> [x, z] в метри
-     */
-    private function projectToMetres(array $coords, callable $project): array
-    {
-        return array_map(
-            fn (array $c): array => $project((float) $c[0], (float) $c[1]),
-            $coords
-        );
-    }
-
-    /**
      * Ориентирите около трасето, ако са кеширани от game:fetch-landmarks.
      *
-     * @param  array<int, array<int, float>>  $trackPoints
-     * @return array{grandstands: array<int, mixed>, buildings: array<int, mixed>, trees: array<int, mixed>}
+     * @param  array<int, array<int, float>>  $line
+     * @param  array<string, mixed>  $config
+     * @return array<string, mixed>
      */
-    private function landmarksFor(string $slug, array $trackPoints, callable $project): array
+    private function landmarksFor(string $slug, array $line, callable $project, array $config, float $spacing): array
     {
         $empty = ['grandstands' => [], 'buildings' => [], 'trees' => []];
-        $path = storage_path("app/game/landmarks/{$slug}.json");
-
-        if (! file_exists($path)) {
-            return $empty;
-        }
 
         try {
-            $raw = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+            return $this->landmarks->forLine($slug, $line, $project, $config, $spacing) ?? $empty;
         } catch (\JsonException) {
             $this->warn("{$slug}: повреден кеш на ориентирите — пропускам ги");
 
             return $empty;
         }
-
-        return $this->landmarks->build(
-            $raw,
-            $trackPoints,
-            $project,
-            (float) config('game.landmarks.radius', 400),
-        );
-    }
-
-    /**
-     * Centripetal Catmull-Rom през точките, после walk на равни разстояния.
-     *
-     * @param  array<int, array<int, float>>  $pts
-     * @return array<int, array<int, float>>
-     */
-    private function resample(array $pts, float $spacing): array
-    {
-        $n = count($pts);
-        if ($n < 4) {
-            return $pts;
-        }
-
-        // Плътна дискретизация на сплайна: достатъчно ситна, че последвалият
-        // arc-length walk да няма видима грешка при интерполацията.
-        $dense = [];
-        for ($i = 0; $i < $n; $i++) {
-            $p0 = $pts[($i - 1 + $n) % $n];
-            $p1 = $pts[$i];
-            $p2 = $pts[($i + 1) % $n];
-            $p3 = $pts[($i + 2) % $n];
-
-            $segLength = hypot($p2[0] - $p1[0], $p2[1] - $p1[1]);
-            $steps = max(2, (int) ceil($segLength / ($spacing / 4)));
-
-            for ($s = 0; $s < $steps; $s++) {
-                $dense[] = $this->catmullRom($p0, $p1, $p2, $p3, $s / $steps);
-            }
-        }
-
-        return $this->walkEvenly($dense, $spacing);
-    }
-
-    /**
-     * Barry-Goldman пирамидална формула за Catmull-Rom с centripetal
-     * параметризация. Връща точка при t ∈ [0,1] между $p1 и $p2.
-     *
-     * @param  array<int, float>  $p0
-     * @param  array<int, float>  $p1
-     * @param  array<int, float>  $p2
-     * @param  array<int, float>  $p3
-     * @return array<int, float>
-     */
-    private function catmullRom(array $p0, array $p1, array $p2, array $p3, float $t): array
-    {
-        $tj = static function (float $ti, array $a, array $b): float {
-            $d = hypot($b[0] - $a[0], $b[1] - $a[1]);
-
-            // Съвпадащи точки биха дали нулев интервал и деление на нула.
-            return $ti + max($d, 1e-9) ** self::ALPHA;
-        };
-
-        $t0 = 0.0;
-        $t1 = $tj($t0, $p0, $p1);
-        $t2 = $tj($t1, $p1, $p2);
-        $t3 = $tj($t2, $p2, $p3);
-
-        $t = $t1 + ($t2 - $t1) * $t;
-
-        $lerp = static fn (array $a, array $b, float $w): array => [
-            $a[0] + ($b[0] - $a[0]) * $w,
-            $a[1] + ($b[1] - $a[1]) * $w,
-        ];
-
-        $a1 = $lerp($p0, $p1, ($t - $t0) / ($t1 - $t0));
-        $a2 = $lerp($p1, $p2, ($t - $t1) / ($t2 - $t1));
-        $a3 = $lerp($p2, $p3, ($t - $t2) / ($t3 - $t2));
-        $b1 = $lerp($a1, $a2, ($t - $t0) / ($t2 - $t0));
-        $b2 = $lerp($a2, $a3, ($t - $t1) / ($t3 - $t1));
-
-        return $lerp($b1, $b2, ($t - $t1) / ($t2 - $t1));
-    }
-
-    /**
-     * Обхожда плътната полилиния и взима точка на всеки $spacing метра.
-     *
-     * Стъпката се коригира леко нагоре/надолу, за да се затвори цикълът точно
-     * — иначе последният сегмент е с произволна дължина и колата „подскача"
-     * при преминаване през стартовата линия.
-     *
-     * @param  array<int, array<int, float>>  $dense
-     * @return array<int, array<int, float>>
-     */
-    private function walkEvenly(array $dense, float $spacing): array
-    {
-        $n = count($dense);
-        $total = 0.0;
-        for ($i = 0; $i < $n; $i++) {
-            $a = $dense[$i];
-            $b = $dense[($i + 1) % $n];
-            $total += hypot($b[0] - $a[0], $b[1] - $a[1]);
-        }
-
-        $count = max(4, (int) round($total / $spacing));
-        $step = $total / $count;
-
-        $out = [$dense[0]];
-        $target = $step;
-        $travelled = 0.0;
-
-        for ($i = 0; $i < $n && count($out) < $count; $i++) {
-            $a = $dense[$i];
-            $b = $dense[($i + 1) % $n];
-            $segment = hypot($b[0] - $a[0], $b[1] - $a[1]);
-
-            if ($segment < 1e-12) {
-                continue;
-            }
-
-            while ($travelled + $segment >= $target && count($out) < $count) {
-                $w = ($target - $travelled) / $segment;
-                $out[] = [$a[0] + ($b[0] - $a[0]) * $w, $a[1] + ($b[1] - $a[1]) * $w];
-                $target += $step;
-            }
-
-            $travelled += $segment;
-        }
-
-        return $out;
-    }
-
-    /**
-     * Ротира масива, за да започне обиколката от стартовата линия.
-     *
-     * @param  array<int, array<int, float>>  $pts
-     * @return array<int, array<int, float>>
-     */
-    private function applyStartOffset(array $pts, float $offset, float $spacing): array
-    {
-        if (abs($offset) < 1e-9 || $pts === []) {
-            return $pts;
-        }
-
-        $shift = (int) round($offset / $spacing) % count($pts);
-        if ($shift === 0) {
-            return $pts;
-        }
-        if ($shift < 0) {
-            $shift += count($pts);
-        }
-
-        return array_merge(array_slice($pts, $shift), array_slice($pts, 0, $shift));
     }
 }

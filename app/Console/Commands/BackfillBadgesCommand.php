@@ -32,10 +32,15 @@ class BackfillBadgesCommand extends Command
             return $this->report();
         }
 
-        // Дефинициите влизат в базата ПРЕДИ присъждането: деплоят не пуска
-        // сийдъри, а award() мълчаливо пропуска липсваща значка — без тази
-        // стъпка командата би „минала успешно", без да присъди нищо.
-        $this->syncDefinitions();
+        // Definitions go in BEFORE any award: award() skips a badge with no
+        // row, so without this step the command would "succeed" and award
+        // nothing. The sync_badge_definitions migration already did this on
+        // deploy; repeating it keeps the command safe on any database.
+        $created = $badges->syncDefinitions();
+
+        if ($created > 0) {
+            $this->info("Добавени дефиниции на значки: {$created}.");
+        }
 
         // „Дебют“ директно за всеки с поне една прогноза: evaluateForRace
         // я дава само на прогнозиралите в кръг С резултати, а прогноза за
@@ -54,24 +59,6 @@ class BackfillBadgesCommand extends Command
         $this->info("Присъдени: {$debut} × „Дебют“ + {$rest} от изиграните кръгове.");
 
         return self::SUCCESS;
-    }
-
-    /**
-     * Upsert по slug — името/описанието следват кода, без да пипаме
-     * чужди редове или вече присъдените връзки.
-     */
-    private function syncDefinitions(): void
-    {
-        foreach (BadgeService::DEFINITIONS as $slug => $definition) {
-            Badge::query()->updateOrCreate(
-                ['slug' => $slug],
-                [
-                    'name' => $definition['name'],
-                    'description' => $definition['description'],
-                    'icon' => $definition['icon'],
-                ],
-            );
-        }
     }
 
     private function awardDebuts(): int
@@ -113,6 +100,17 @@ class BackfillBadgesCommand extends Command
 
         $racesToScan = Race::query()->whereHas('predictions.score')->count();
 
+        // On prod this is the check that the sync_badge_definitions migration
+        // ran: anything short of the full set means awards are still no-ops.
+        $definitionSlugs = array_keys(BadgeService::DEFINITIONS);
+        $missingDefinitions = array_values(array_diff(
+            $definitionSlugs,
+            Badge::query()->whereIn('slug', $definitionSlugs)->pluck('slug')->all(),
+        ));
+        $definitionsInDb = count($definitionSlugs) - count($missingDefinitions);
+
+        $this->info("[dry-run] Дефиниции на значки в базата: {$definitionsInDb} от ".count($definitionSlugs)
+            .($missingDefinitions === [] ? '.' : ' (липсват: '.implode(', ', $missingDefinitions).').'));
         $this->info("[dry-run] С прогнози: {$withPredictions} потребители (с „Дебют“ вече: {$alreadyDebut}).");
         $this->info("[dry-run] Кръгове с точкувани прогнози за обхождане: {$racesToScan}.");
 

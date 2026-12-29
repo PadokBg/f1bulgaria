@@ -243,3 +243,24 @@ it('рутът връща класирането на всеки, без вхо�
         ->assertJsonPath('live.predictors', 1)
         ->assertJsonCount(3, 'live.podium');
 });
+
+it('показва имената съкратено — класацията е публична', function () {
+    [$race, $drivers] = liveRaceSetup();
+    $user = User::factory()->create(['name' => 'Иван Петров']);
+    Prediction::factory()->create([
+        'race_id' => $race->id,
+        'user_id' => $user->id,
+        'p1_driver_id' => $drivers[44]->id,
+        'p2_driver_id' => $drivers[1]->id,
+        'p3_driver_id' => $drivers[16]->id,
+    ]);
+
+    fakeLivePositions([
+        ['driver_number' => 44, 'position' => 1, 'date' => '2026-09-26T13:40:00Z'],
+    ]);
+
+    $this->getJson("/races/{$race->id}/live-predictions")
+        ->assertOk()
+        ->assertJsonPath('live.standings.0.name', 'Иван П.')
+        ->assertDontSee('Петров');
+});

@@ -9,6 +9,7 @@ use App\Models\F2Driver;
 use App\Models\F2Result;
 use App\Models\F2Season;
 use App\Models\TeamNewsItem;
+use App\Services\Game\GameWeekPromo;
 use App\Support\DriverName;
 use Illuminate\Support\Collection;
 use Inertia\Inertia;
@@ -19,12 +20,26 @@ class TsolovController extends Controller
     /** Slug на Цолов в `f2_drivers` — по него намираме реда му в сезона. */
     private const TSOLOV_SLUG = 'nikola-tsolov';
 
-    public function index(): Response
+    public function index(GameWeekPromo $gamePromo): Response
     {
         return Inertia::render('Tsolov', [
             'profile' => $this->profile(),
             'news' => $this->news(),
+            'gameTrack' => $this->gameTrack($gamePromo),
         ]);
+    }
+
+    /**
+     * The weekend track, only when Formula 2 races on it too: „Цолов кара в
+     * Баку този уикенд. Ти можеш още сега". Most weekends this is null.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function gameTrack(GameWeekPromo $gamePromo): ?array
+    {
+        $promo = $gamePromo->current('tsolov');
+
+        return $promo !== null && $promo['tsolov_here'] ? $promo : null;
     }
 
     /**
@@ -84,7 +99,15 @@ class TsolovController extends Controller
      */
     private function liveSeason(): ?array
     {
-        $season = F2Season::query()->where('is_current', true)->first();
+        // The newest season in which he has a place in the standings, not the
+        // current one: from 1 January f2:sync asks for the new year, and an
+        // empty new season would put the old numbers of the file on the page.
+        $season = F2Season::query()
+            ->whereHas('drivers', fn ($query) => $query
+                ->where('slug', self::TSOLOV_SLUG)
+                ->whereNotNull('position'))
+            ->orderByDesc('year')
+            ->first();
 
         if ($season === null) {
             return null;
